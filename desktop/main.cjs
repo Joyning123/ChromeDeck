@@ -342,6 +342,7 @@ async function handleWorkspaceData(args) {
     dataDirectory: s.directory,
     settings: cfg,
     proxyPool: getProxyPool().list().items,
+    proxyUsedHosts: getProxyPool().getAgyUsedHostMap(),
     fivesim: getFiveSimStore().getPublic(),
     oauthClient: rt.getDefaultClientSummary(),
     extensions: verifyMod.listInstalledExtensions(s.directory, cfg.customQrExtensionDir || ""),
@@ -2191,8 +2192,13 @@ async function handleProxyPoolAssign(args) {
   if (poolItems.length === 0) throw new Error("代理池为空，请先导入至少一条代理。");
 
   if (mode === "round_robin" || mode === "random") {
-    const healthy = poolItems.filter((p) => p.lastOk !== false);
-    const candidates = [...(healthy.length > 0 ? healthy : poolItems)];
+    const onlyAgyUnused = Boolean(args?.onlyAgyUnused);
+    const eligiblePool = onlyAgyUnused ? poolItems.filter((p) => !p.agyUsed) : poolItems;
+    if (onlyAgyUnused && eligiblePool.length === 0) {
+      throw new Error("代理池中已没有未导过 AGY 的空闲节点（如需继续分配用于养号，请取消勾选「仅用未导过 AGY 的 IP」）。");
+    }
+    const healthy = eligiblePool.filter((p) => p.lastOk !== false);
+    const candidates = [...(healthy.length > 0 ? healthy : eligiblePool)];
     // 计算现有负载，优先分配给负载最轻的节点实现均衡；random 模式在同等负载下随机打散
     const loadMap = new Map(candidates.map((p) => [p.id, 0]));
     for (const acc of allAccounts) {
@@ -3547,25 +3553,112 @@ async function handleExportAgyBatchJson(args) {
     ? args.accountIds.map((id) => byId.get(id)).filter(Boolean)
     : allAccounts;
   const rtVault = getVault();
+  const pool = getProxyPool();
+  const usedHostMap = pool.getAgyUsedHostMap();
+  const forbidReusedHost = args?.forbidReusedHost !== false;
+  const allowSameAccountReexport = args?.allowSameAccountReexport !== false;
+  const autoSwapUnusedProxy = Boolean(args?.autoSwapUnusedProxy);
+  const onlyAvailable = Boolean(args?.onlyAvailable);
+  const markProxyUsed = args?.markProxyUsed !== false;
+
+  // 若启用「冲突/无代理时自动替补未导过 AGY 的节点」，预计算负载排序后的未用节点池
+  let unusedPoolQueue = [];
+  if (autoSwapUnusedProxy) {
+    const poolItems = pool.list().items;
+    const loadMap = new Map(poolItems.map((p) => [p.id, 0]));
+    for (const acc of allAccounts) {
+      if (acc.networkMode === "proxy" && acc.proxyId && loadMap.has(acc.proxyId)) {
+        loadMap.set(acc.proxyId, loadMap.get(acc.proxyId) + 1);
+      }
+    }
+    unusedPoolQueue = poolItems
+      .filter((p) => !p.agyUsed && p.lastOk !== false && p.host && !usedHostMap[p.host])
+      .sort((a, b) => (loadMap.get(a.id) || 0) - (loadMap.get(b.id) || 0));
+  }
+
+  const claimedHosts = new Set();
+  let autoSwappedCount = 0;
+
   const entries = targets.map((account) => {
     let rtRec = null;
     try { rtRec = rtVault.get(account.id); } catch { rtRec = null; }
-    const { proxyUrl } = resolveEffectiveProxy(account);
+    let { proxyUrl } = resolveEffectiveProxy(account);
+    let effectiveProxyId = account.proxyId || "";
+
+    const eligibleForExport = Boolean(
+      rtRec?.refreshToken &&
+      (!onlyAvailable || (account.antigravityState !== "restricted" && account.antigravityState !== "ineligible")),
+    );
+
+    if (eligibleForExport && autoSwapUnusedProxy) {
+      let host = proxyUrl ? proxyPoolMod.extractProxyHost(proxyUrl) : "";
+      const usedRec = host ? usedHostMap[host] : null;
+      const isSameOwner = Boolean(
+        usedRec &&
+        ((usedRec.accountId && usedRec.accountId === account.id) ||
+          (usedRec.email && storeMod.canonicalEmailKey(usedRec.email) === storeMod.canonicalEmailKey(account.email))),
+      );
+      const needsSwap = !host
+        || claimedHosts.has(host)
+        || (forbidReusedHost && Boolean(usedRec) && !(isSameOwner && allowSameAccountReexport));
+
+      if (needsSwap) {
+        const idx = unusedPoolQueue.findIndex((cand) => cand.host && !claimedHosts.has(cand.host) && !usedHostMap[cand.host]);
+        if (idx >= 0) {
+          const chosen = unusedPoolQueue.splice(idx, 1)[0];
+          const sec = pool.getSecret(chosen.id);
+          if (sec?.proxyUrl) {
+            proxyUrl = sec.proxyUrl;
+            effectiveProxyId = chosen.id;
+            host = chosen.host;
+            const label = chosen.name && chosen.name !== chosen.maskedUrl
+              ? `${chosen.name} (${chosen.maskedUrl})`
+              : chosen.maskedUrl;
+            syncAccountCheckMetadata(account.id, {
+              networkMode: "proxy",
+              proxyId: chosen.id,
+              proxyLabel: label,
+              exitRegion: chosen.exitRegion || account.exitRegion,
+            });
+            autoSwappedCount += 1;
+          }
+        }
+      }
+      if (host) claimedHosts.add(host);
+    }
+
     return {
       account,
       email: account.email,
       refreshToken: rtRec?.refreshToken || "",
       proxyUrl: proxyUrl || "",
+      proxyId: effectiveProxyId,
     };
   });
+
   const built = batchImportMod.buildAgyBatchJson(entries, {
     convertProxySellerToSocks5: Boolean(args?.convertProxySellerToSocks5),
     requireProxy: args?.requireProxy !== false,
-    onlyAvailable: Boolean(args?.onlyAvailable),
+    onlyAvailable,
+    forbidReusedHost,
+    allowSameAccountReexport,
+    usedHostMap,
   });
+
+  let markedHosts = 0;
+  let markedNodes = 0;
+  if (markProxyUsed && Array.isArray(built.exportedBindings) && built.exportedBindings.length > 0) {
+    const marked = pool.markAgyUsed(built.exportedBindings);
+    markedHosts = marked.markedHosts;
+    markedNodes = marked.markedNodes;
+  }
+
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "");
   return {
     ...built,
+    markedHosts,
+    markedNodes,
+    autoSwappedCount,
     filename: `agy-batch-${stamp}.json`,
   };
 }
@@ -3579,15 +3672,24 @@ async function handleExportProxyLines(args) {
     : allAccounts;
   const entries = targets.map((account) => {
     const { proxyUrl } = resolveEffectiveProxy(account);
-    return { account, proxyUrl: proxyUrl || "" };
+    return { account, proxyUrl: proxyUrl || "", proxyId: account.proxyId || "" };
   });
   const built = batchImportMod.buildProxyLinesExport(entries, {
     convertProxySellerToSocks5: Boolean(args?.convertProxySellerToSocks5),
     uniqueOnly: args?.uniqueOnly !== false,
   });
+  let markedHosts = 0;
+  let markedNodes = 0;
+  if (Boolean(args?.markProxyUsed) && Array.isArray(built.exportedHosts) && built.exportedHosts.length > 0) {
+    const marked = getProxyPool().markAgyUsed(built.exportedHosts);
+    markedHosts = marked.markedHosts;
+    markedNodes = marked.markedNodes;
+  }
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "");
   return {
     ...built,
+    markedHosts,
+    markedNodes,
     filename: `proxies-${stamp}.txt`,
   };
 }
@@ -4705,6 +4807,22 @@ const handlers = {
   proxy_pool_copy: handleProxyPoolCopy,
   proxy_pool_reclaim_preview: handleProxyPoolReclaimPreview,
   proxy_pool_reclaim_apply: handleProxyPoolReclaimApply,
+  proxy_pool_mark_agy_used: async (args) => {
+    const entries = Array.isArray(args?.entries) ? args.entries : [];
+    const res = getProxyPool().markAgyUsed(entries);
+    return { ...res, items: getProxyPool().list().items };
+  },
+  proxy_pool_release_agy_used: async (args) => {
+    const res = getProxyPool().releaseAgyUsed({
+      proxyIds: Array.isArray(args?.proxyIds) ? args.proxyIds : [],
+      hosts: Array.isArray(args?.hosts) ? args.hosts : [],
+    });
+    return { ...res, items: getProxyPool().list().items };
+  },
+  proxy_pool_import_agy_used: async (args) => {
+    const res = getProxyPool().importAgyUsedHosts(String(args?.text || ""), String(args?.note || "历史导入"));
+    return { ...res, items: getProxyPool().list().items };
+  },
   fivesim_get_config: async () => getFiveSimStore().getPublic(),
   fivesim_save_config: async (args) => {
     const saved = getFiveSimStore().save(args);

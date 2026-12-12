@@ -10,8 +10,9 @@
  * - 5 列：email----password----2fa_secret----recovery_email----refresh_token
  */
 
-const { normalizeEmail } = require("./store.cjs");
+const { normalizeEmail, canonicalEmailKey } = require("./store.cjs");
 const { parseTotpInput } = require("./secrets.cjs");
+const { extractProxyHost } = require("./proxy-pool.cjs");
 
 const PROTOCOL_TOKEN_RE = /(?:otpauth:\/\/[^\s|;,?]+\?[^\s|;,:：]+|(?:https?|socks5h?):\/\/[^\s|;,:：]+(?:@[^\s|;,:：]+)?(?::\d+)?(?:\/[^\s|;,:：]*)?)/gi;
 
@@ -344,10 +345,20 @@ function buildAgyBatchJson(entries, options = {}) {
   const convertProxySellerToSocks5 = Boolean(options.convertProxySellerToSocks5);
   const requireProxy = options.requireProxy !== false;
   const onlyAvailable = Boolean(options.onlyAvailable);
+  const forbidReusedHost = Boolean(options.forbidReusedHost);
+  const allowSameAccountReexport = options.allowSameAccountReexport !== false;
+  const usedHostMap = options.usedHostMap && typeof options.usedHostMap === "object" ? options.usedHostMap : {};
+
   const items = [];
+  const exportedBindings = [];
+  const skippedConflicts = [];
+  const seenHosts = new Map();
   let skippedNoRt = 0;
   let skippedNoProxy = 0;
   let skippedBanned = 0;
+  let skippedReusedProxy = 0;
+  let skippedBatchDupProxy = 0;
+  let sameAccountReexportCount = 0;
 
   for (const entry of (Array.isArray(entries) ? entries : [])) {
     const acc = entry?.account || {};
@@ -366,9 +377,55 @@ function buildAgyBatchJson(entries, options = {}) {
       skippedNoProxy += 1;
       continue;
     }
+    const host = proxyUrl ? extractProxyHost(proxyUrl) : "";
+    let isSameAccountReexport = false;
+
+    if (forbidReusedHost && host) {
+      const usedRec = usedHostMap[host] || null;
+      if (usedRec) {
+        const sameById = Boolean(usedRec.accountId && acc.id && usedRec.accountId === acc.id);
+        const sameByEmail = Boolean(usedRec.email && canonicalEmailKey(usedRec.email) === canonicalEmailKey(email));
+        isSameAccountReexport = sameById || sameByEmail;
+        if (!(isSameAccountReexport && allowSameAccountReexport)) {
+          skippedReusedProxy += 1;
+          skippedConflicts.push({
+            email,
+            host,
+            code: "reused_host",
+            usedByEmail: usedRec.email || "",
+            reason: usedRec.email
+              ? `IP ${host} 已导给 ${usedRec.email}（禁止跨号复用）`
+              : `IP ${host} 已标为 AGY 已用`,
+          });
+          continue;
+        }
+      }
+      if (seenHosts.has(host)) {
+        skippedBatchDupProxy += 1;
+        skippedConflicts.push({
+          email,
+          host,
+          code: "batch_dup_host",
+          usedByEmail: seenHosts.get(host),
+          reason: `同批次内 IP ${host} 与 ${seenHosts.get(host)} 重复`,
+        });
+        continue;
+      }
+      seenHosts.set(host, email);
+    }
+
+    if (isSameAccountReexport) sameAccountReexportCount += 1;
     const row = { email, refresh_token: rtVal };
     if (proxyUrl) row.proxy_url = proxyUrl;
     items.push(row);
+    exportedBindings.push({
+      accountId: acc.id || "",
+      email,
+      proxyId: entry?.proxyId || acc.proxyId || "",
+      proxyUrl,
+      host,
+      isSameAccountReexport,
+    });
   }
 
   if (items.length === 0) {
@@ -376,6 +433,8 @@ function buildAgyBatchJson(entries, options = {}) {
     if (skippedNoRt > 0) parts.push(`${skippedNoRt} 个无 RT`);
     if (skippedNoProxy > 0) parts.push(`${skippedNoProxy} 个未配独立代理`);
     if (skippedBanned > 0) parts.push(`${skippedBanned} 个已封号/不符`);
+    if (skippedReusedProxy > 0) parts.push(`${skippedReusedProxy} 个 IP 已被其他号导过 AGY`);
+    if (skippedBatchDupProxy > 0) parts.push(`${skippedBatchDupProxy} 个同批次 IP 重复`);
     throw new Error("没有符合 AGY 批量上号条件的账号" + (parts.length ? `（已跳过：${parts.join("，")}）` : "") + "。");
   }
   if (items.length > 500) {
@@ -399,6 +458,11 @@ function buildAgyBatchJson(entries, options = {}) {
     skippedNoRt,
     skippedNoProxy,
     skippedBanned,
+    skippedReusedProxy,
+    skippedBatchDupProxy,
+    sameAccountReexportCount,
+    skippedConflicts,
+    exportedBindings,
   };
 }
 
@@ -407,6 +471,8 @@ function buildProxyLinesExport(entries, options = {}) {
   const uniqueOnly = options.uniqueOnly !== false;
   const seen = new Set();
   const lines = [];
+  const exportedHosts = [];
+  const seenHosts = new Set();
   let missingCount = 0;
 
   for (const entry of (Array.isArray(entries) ? entries : [])) {
@@ -420,6 +486,17 @@ function buildProxyLinesExport(entries, options = {}) {
       seen.add(formatted);
     }
     lines.push(formatted);
+    const host = extractProxyHost(formatted);
+    if (host && !seenHosts.has(host)) {
+      seenHosts.add(host);
+      exportedHosts.push({
+        host,
+        proxyId: entry?.proxyId || entry?.account?.proxyId || "",
+        proxyUrl: formatted,
+        accountId: entry?.account?.id || "",
+        email: entry?.account?.email || "",
+      });
+    }
   }
   if (lines.length === 0) {
     throw new Error("当前范围内没有任何账号绑定了独立代理。");
@@ -430,6 +507,7 @@ function buildProxyLinesExport(entries, options = {}) {
     text: lines.join("\r\n") + "\r\n",
     count: lines.length,
     missingCount,
+    exportedHosts,
   };
 }
 

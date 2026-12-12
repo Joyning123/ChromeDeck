@@ -16,7 +16,7 @@
     <aside class="sidebar" aria-label="浏览账号">
       <div class="brand">
         <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
-        <span><strong>账号工作台 <span class="ver-pill" id="app-ver-pill">v0.12.0-beta.1</span></strong><small>Chrome · 本地隔离工作区</small></span>
+        <span><strong>账号工作台 <span class="ver-pill" id="app-ver-pill">v0.12.0-beta.2</span></strong><small>Chrome · 本地隔离工作区</small></span>
       </div>
       <div class="mode-switch" role="tablist" aria-label="分类方式切换">
         <button type="button" class="mode-switch-btn is-active" data-cls-mode="sidebar" role="tab" aria-selected="true" title="左侧边栏直接点选分类">左侧分类</button>
@@ -1363,6 +1363,29 @@
           <button type="button" class="text-button" id="pool-clear-selected">把勾选账号改为跟随系统</button>
         </div>
 
+        <div class="pool-agy-bar">
+          <div class="pool-filter-tabs" role="tablist" aria-label="按 AGY 使用状态筛选">
+            <button type="button" class="mini-btn is-active" id="pool-filter-all">全部 (0)</button>
+            <button type="button" class="mini-btn" id="pool-filter-unused">未导 AGY (0)</button>
+            <button type="button" class="mini-btn" id="pool-filter-used">🔒 AGY 已用 (0)</button>
+          </div>
+          <label class="checkbox-line pool-agy-opt" title="默认不勾选：所有节点都可继续分配给其他账号养号；勾选后仅从未导过 AGY 的干净 IP 中分配（备战上台）">
+            <input type="checkbox" id="pool-assign-only-unused">
+            <span>分配时仅用未导过 AGY 的 IP（不勾则继续养号复用）</span>
+          </label>
+          <button type="button" class="mini-btn" id="pool-import-used-toggle">📋 导入历史已用 IP</button>
+        </div>
+
+        <div id="pool-import-used-box" class="pool-import-used-box" hidden>
+          <p class="cell-secondary">粘贴已上过台子的 IP 列表、代理连接串或历史 <code>agy-batch-*.json</code>，按入口主机批量标为「AGY 已用」（仅禁止给其他账号导 AGY，不影响日常养号）：</p>
+          <textarea id="pool-used-paste" rows="3" spellcheck="false"
+            placeholder="142.111.249.223&#10;socks5://user:pass@188.220.28.15:50101&#10;或直接粘贴历史 agy-batch-*.json"></textarea>
+          <div class="rt-row rt-row-start">
+            <button type="button" class="button primary" id="pool-import-used-run">一键标为 AGY 已用</button>
+            <button type="button" class="mini-btn" id="pool-import-used-cancel">收起</button>
+          </div>
+        </div>
+
         <div id="pool-list" class="pool-list"></div>
 
         <section class="rt-section">
@@ -1563,8 +1586,25 @@
               <input type="checkbox" id="exp-agy-require-proxy" checked>
               <span>跳过未绑定独立代理的账号（AGY 必填 <code>proxy_url</code>）</span>
             </label>
+            <label class="checkbox-line" id="exp-agy-forbid-reused-wrap">
+              <input type="checkbox" id="exp-agy-forbid-reused" checked>
+              <span><strong>禁止复用已导过 AGY 的 IP</strong>（允许同号重导 · 同批主机去重）</span>
+            </label>
+            <label class="checkbox-line" id="exp-agy-mark-used-wrap">
+              <input type="checkbox" id="exp-agy-mark-used" checked>
+              <span><strong>导出成功后标为「AGY 已用」</strong>（仅禁其他号导 AGY，不影响养号）</span>
+            </label>
+            <label class="checkbox-line" id="exp-agy-auto-swap-wrap">
+              <input type="checkbox" id="exp-agy-auto-swap">
+              <span>冲突 / 无代理时自动从未导过 AGY 的节点替补并同步绑定</span>
+            </label>
+            <label class="checkbox-line" id="exp-proxy-mark-used-wrap" hidden>
+              <input type="checkbox" id="exp-proxy-mark-used">
+              <span>导出成功后将这些代理标为「AGY 已用」（可选）</span>
+            </label>
           </div>
           <p class="cell-secondary" id="exp-agy-hint">AGY 批量上号格式：<code>[{"email":"...","refresh_token":"...","proxy_url":"socks5://..."}]</code>（单次上限 500 条 / 2 MiB）。</p>
+          <div id="exp-agy-conflicts" class="cards-dedup-box" hidden></div>
         </section>
 
         <section id="exp-fields-section" class="rt-section">

@@ -229,3 +229,118 @@ test("matchEmailListAgainstAccounts: 精准比对命中与未入库名单", () =
   assert.deepEqual(res.matchedIds, ["u1", "u2"]);
   assert.deepEqual(res.unmatchedEmails, ["missing@gmail.com"]);
 });
+
+test("AGY 已用 IP 防复用: 主机级判重（跨端口拦截）、允许同号重导、同批次去重与手动释放/批量导入", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const proxyPoolMod = require("./proxy-pool.cjs");
+  const batchImportMod = require("./batch-import.cjs");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cdeck-agy-used-"));
+  try {
+    const pool = proxyPoolMod.createProxyPool({ directory: tmpDir, cipher: null });
+    pool.importBatch([
+      "ISP-1|http://u1:p1@142.111.249.223:50100",
+      "ISP-2|http://u1:p1@188.220.28.15:50100",
+      "ISP-3|socks5://u1:p1@130.12.79.172:50101",
+    ].join("\n"));
+
+    const before = pool.list();
+    assert.equal(before.items.length, 3);
+    assert.equal(before.items.filter((x) => x.agyUsed).length, 0);
+
+    // 1. 首次为 alice 导出 ISP-1 (转 socks5 :50101)，随后标记为 AGY 已用
+    const p1 = before.items.find((x) => x.host === "142.111.249.223");
+    const firstBuilt = batchImportMod.buildAgyBatchJson([
+      {
+        account: { id: "acc-alice", email: "alice@gmail.com", antigravityState: "available", proxyId: p1.id },
+        email: "alice@gmail.com",
+        refreshToken: "1//05AliceToken12345678901234567890",
+        proxyUrl: "http://u1:p1@142.111.249.223:50100",
+        proxyId: p1.id,
+      },
+    ], {
+      convertProxySellerToSocks5: true,
+      forbidReusedHost: true,
+      allowSameAccountReexport: true,
+      usedHostMap: pool.getAgyUsedHostMap(),
+    });
+    assert.equal(firstBuilt.count, 1);
+    assert.equal(firstBuilt.exportedBindings[0].host, "142.111.249.223");
+
+    const markRes = pool.markAgyUsed(firstBuilt.exportedBindings);
+    assert.equal(markRes.markedHosts, 1);
+    assert.equal(markRes.markedNodes, 1);
+
+    // 2. 二次导出：
+    //    - alice 带同 IP（哪怕换回 http :50100 端口）应允许同号重导
+    //    - bob 带同主机 142.111.249.223（即使换 socks5 :50101）必须被跨号拦截
+    //    - carol 和 dave 共享同一个全新 IP 188.220.28.15：carol 放行，dave 同批去重拦截
+    const usedMap = pool.getAgyUsedHostMap();
+    const secondBuilt = batchImportMod.buildAgyBatchJson([
+      {
+        account: { id: "acc-alice", email: "alice@gmail.com", antigravityState: "available" },
+        email: "alice@gmail.com",
+        refreshToken: "1//05AliceTokenNew1234567890123456",
+        proxyUrl: "http://u1:p1@142.111.249.223:50100",
+      },
+      {
+        account: { id: "acc-bob", email: "bob@gmail.com", antigravityState: "available" },
+        email: "bob@gmail.com",
+        refreshToken: "1//05BobToken1234567890123456789012",
+        proxyUrl: "socks5://u1:p1@142.111.249.223:50101",
+      },
+      {
+        account: { id: "acc-carol", email: "carol@gmail.com", antigravityState: "available" },
+        email: "carol@gmail.com",
+        refreshToken: "1//05CarolToken12345678901234567890",
+        proxyUrl: "http://u1:p1@188.220.28.15:50100",
+      },
+      {
+        account: { id: "acc-dave", email: "dave@gmail.com", antigravityState: "available" },
+        email: "dave@gmail.com",
+        refreshToken: "1//05DaveToken123456789012345678901",
+        proxyUrl: "socks5://u1:p1@188.220.28.15:50101",
+      },
+    ], {
+      convertProxySellerToSocks5: true,
+      forbidReusedHost: true,
+      allowSameAccountReexport: true,
+      usedHostMap: usedMap,
+    });
+
+    assert.equal(secondBuilt.count, 2);
+    assert.equal(secondBuilt.sameAccountReexportCount, 1);
+    assert.equal(secondBuilt.skippedReusedProxy, 1);
+    assert.equal(secondBuilt.skippedBatchDupProxy, 1);
+    assert.deepEqual(JSON.parse(secondBuilt.compactText).map((x) => x.email), ["alice@gmail.com", "carol@gmail.com"]);
+    assert.equal(secondBuilt.skippedConflicts.length, 2);
+    assert.equal(secondBuilt.skippedConflicts[0].code, "reused_host");
+    assert.equal(secondBuilt.skippedConflicts[1].code, "batch_dup_host");
+
+    // 3. 批量导入历史已用 IP（兼容 JSON、连接串与裸 IP，自动忽略邮箱域名）
+    const imp = pool.importAgyUsedHosts(JSON.stringify([
+      { email: "old@gmail.com", proxy_url: "socks5://u1:p1@130.12.79.172:50101" },
+      { email: "old2@gmail.com", proxy_url: "http://u1:p1@203.0.113.99:50100" },
+    ]));
+    assert.equal(imp.extractedHosts, 2);
+    assert.equal(pool.list().items.find((x) => x.host === "130.12.79.172").agyUsed, true);
+    assert.ok(pool.getAgyUsedHostMap()["203.0.113.99"]);
+
+    // 4. 手动释放节点后恢复可用于其他账号导 AGY
+    const rel = pool.releaseAgyUsed({ proxyIds: [p1.id] });
+    assert.equal(rel.releasedHosts, 1);
+    assert.equal(pool.list().items.find((x) => x.id === p1.id).agyUsed, false);
+    assert.equal(Boolean(pool.getAgyUsedHostMap()["142.111.249.223"]), false);
+
+    // 5. 纯代理串导出返回 exportedHosts
+    const linesRes = batchImportMod.buildProxyLinesExport([
+      { account: { id: "a1", email: "a1@gmail.com", proxyId: p1.id }, proxyUrl: "http://u1:p1@142.111.249.223:50100" },
+    ], { convertProxySellerToSocks5: true });
+    assert.equal(linesRes.exportedHosts.length, 1);
+    assert.equal(linesRes.exportedHosts[0].host, "142.111.249.223");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

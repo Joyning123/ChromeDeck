@@ -55,6 +55,8 @@ const state = {
   customGroups: [],
   secretsMap: new Map(),
   proxyPool: [],
+  proxyUsedHosts: {},
+  poolAgyFilter: "all",
   fivesim: null,
   shardxRuntime: null,
   fpTimezoneOptions: [],
@@ -2248,6 +2250,25 @@ function appendAccount(row, account) {
 
   pCard.append(pTop);
   if (proxySubText) pCard.append(node("span", proxySubText, "proxy-ip"));
+  if (account.networkMode === "proxy") {
+    const pHost = String(poolEntry?.host || (proxySubText && /^[a-z0-9.-]+$/i.test(proxySubText) ? proxySubText : "")).toLowerCase();
+    const usedRec = (pHost && state.proxyUsedHosts?.[pHost]) || (poolEntry?.agyUsed ? {
+      accountId: poolEntry.agyUsedByAccountId,
+      email: poolEntry.agyUsedByEmail,
+      usedAt: poolEntry.agyUsedAt,
+    } : null);
+    if (usedRec) {
+      const sameOwner = Boolean(
+        (usedRec.accountId && usedRec.accountId === account.id) ||
+        (usedRec.email && usedRec.email.toLowerCase() === account.email.toLowerCase()),
+      );
+      const tag = node("span", sameOwner ? "🔒 已导AGY" : "仅养号", "proxy-agy-tag " + (sameOwner ? "is-self" : "is-other"));
+      tag.title = sameOwner
+        ? `该 IP (${pHost || "已绑定"}) 已由本号导出过 AGY（支持同号重导，禁止其他账号导 AGY）`
+        : `该 IP (${pHost || "已绑定"}) 已给 ${usedRec.email || "其他账号"} 导过 AGY；本号仍可用于日常养号，导 AGY 时会自动跳过`;
+      pTop.insertBefore(tag, pTop.lastElementChild?.classList?.contains("proxy-copy-icon") ? pTop.lastElementChild : null);
+    }
+  }
   network.append(pCard);
 
   // 5. 浏览器列
@@ -2560,6 +2581,7 @@ async function loadWorkspace() {
     } catch { /* ignore */ }
   }
   state.proxyPool = data.proxyPool || [];
+  state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
   state.appVersion = data.appVersion || "0.12.0-beta.1";
@@ -4059,6 +4081,25 @@ function renderProxyPoolList() {
     }
   }
 
+  const totalN = state.proxyPool.length;
+  const usedN = state.proxyPool.filter((p) => Boolean(p.agyUsed)).length;
+  const unusedN = totalN - usedN;
+  const extraHostsN = Object.keys(state.proxyUsedHosts || {}).length;
+
+  if (byId("pool-filter-all")) {
+    byId("pool-filter-all").textContent = `全部 (${totalN})`;
+    byId("pool-filter-all").classList.toggle("is-active", state.poolAgyFilter === "all");
+  }
+  if (byId("pool-filter-unused")) {
+    byId("pool-filter-unused").textContent = `未导 AGY (${unusedN})`;
+    byId("pool-filter-unused").classList.toggle("is-active", state.poolAgyFilter === "unused");
+  }
+  if (byId("pool-filter-used")) {
+    const extraSuffix = extraHostsN > usedN ? ` · 含历史主机 ${extraHostsN}` : "";
+    byId("pool-filter-used").textContent = `🔒 AGY 已用 (${usedN}${extraSuffix})`;
+    byId("pool-filter-used").classList.toggle("is-active", state.poolAgyFilter === "used");
+  }
+
   const selCount = state.selected.size;
   byId("pool-assign-rr").textContent = selCount > 0
     ? `均衡分配给已勾选的 ${selCount} 个账号`
@@ -4072,14 +4113,36 @@ function renderProxyPoolList() {
     return;
   }
 
-  for (const item of state.proxyPool) {
-    const row = node("div", "", "pool-item");
+  const visibleItems = state.proxyPool.filter((item) => {
+    if (state.poolAgyFilter === "unused") return !item.agyUsed;
+    if (state.poolAgyFilter === "used") return Boolean(item.agyUsed);
+    return true;
+  });
+  if (visibleItems.length === 0) {
+    listEl.append(node("div", state.poolAgyFilter === "used"
+      ? "当前没有标记为「AGY 已用」的节点。"
+      : "当前所有代理池节点均已标为「AGY 已用」（仍可不勾选「仅用未导过 AGY」继续用于养号，或导入新代理 / 释放标记）。", "pool-empty"));
+    return;
+  }
+
+  for (const item of visibleItems) {
+    const row = node("div", "", "pool-item" + (item.agyUsed ? " is-agy-used" : ""));
     const info = node("div", "", "pool-item-info");
 
     const head = node("div", "", "pool-item-head");
     head.append(node("span", item.name || item.maskedUrl, "pool-item-name"));
     const bound = boundCounts.get(item.id) || 0;
     head.append(pill(`绑定 ${bound} 个号`, bound > 0 ? "neutral" : ""));
+    if (item.agyUsed) {
+      const ownerShort = item.agyUsedByEmail ? item.agyUsedByEmail.split("@")[0] : "";
+      const usedPill = pill(ownerShort ? `🔒 AGY已用 (${ownerShort})` : "🔒 AGY已用", "warning");
+      usedPill.title = [
+        "已通过 AGY 批量导出使用（禁止给其他账号导 AGY，仍可分配用于日常养号）",
+        item.agyUsedByEmail ? `原导号：${item.agyUsedByEmail}` : "",
+        item.agyUsedAt ? `时间：${localizedDate.format(new Date(item.agyUsedAt))}` : "",
+      ].filter(Boolean).join(" · ");
+      head.append(usedPill);
+    }
     if (item.lastOk === true) {
       const okParts = [];
       if (item.exitRegion) okParts.push(item.exitRegion);
@@ -4134,6 +4197,29 @@ function renderProxyPoolList() {
       }
     });
 
+    const agyLockBtn = button(item.agyUsed ? "释放AGY" : "标AGY已用", "mini-btn", async () => {
+      try {
+        if (item.agyUsed) {
+          await invoke("proxy_pool_release_agy_used", { proxyIds: [item.id], hosts: item.host ? [item.host] : [] });
+          await loadWorkspace();
+          renderProxyPoolList();
+          poolFeedback(`✓ 已释放「${item.name}」的 AGY 已用标记，可重新用于导出 AGY。`);
+        } else {
+          await invoke("proxy_pool_mark_agy_used", {
+            entries: [{ proxyId: item.id, host: item.host || "", note: "手动标记" }],
+          });
+          await loadWorkspace();
+          renderProxyPoolList();
+          poolFeedback(`🔒 已将「${item.name}」标为 AGY 已用（不影响养号，仅禁止其他账号导 AGY）。`);
+        }
+      } catch (error) {
+        poolFeedback(String(error.message || error), true);
+      }
+    });
+    agyLockBtn.title = item.agyUsed
+      ? "解除 AGY 已用锁定，恢复可给其他账号导出 AGY"
+      : "手动标为 AGY 已用（防误上台）";
+
     const delBtn = button("删除", "mini-btn danger-outline", async () => {
       if (!(await appConfirm(`确定从代理池删除「${item.name}」吗？绑定该节点的账号将自动回退为跟随系统代理。`, { title: "删除代理节点", confirmText: "删除", danger: true }))) return;
       try {
@@ -4155,7 +4241,7 @@ function renderProxyPoolList() {
         poolFeedback(String(error.message || error), true);
       }
     });
-    actions.append(testBtn, copyProxyBtn, assignBtn, delBtn);
+    actions.append(testBtn, copyProxyBtn, assignBtn, agyLockBtn, delBtn);
     row.append(info, actions);
     listEl.append(row);
   }
@@ -4190,6 +4276,10 @@ function updateExportSummary() {
   if (fieldsSec) fieldsSec.hidden = isAgy || isProxyLines;
   if (byId("exp-agy-only-ok-wrap")) byId("exp-agy-only-ok-wrap").hidden = !isAgy;
   if (byId("exp-agy-require-proxy-wrap")) byId("exp-agy-require-proxy-wrap").hidden = !isAgy;
+  if (byId("exp-agy-forbid-reused-wrap")) byId("exp-agy-forbid-reused-wrap").hidden = !isAgy;
+  if (byId("exp-agy-mark-used-wrap")) byId("exp-agy-mark-used-wrap").hidden = !isAgy;
+  if (byId("exp-agy-auto-swap-wrap")) byId("exp-agy-auto-swap-wrap").hidden = !isAgy;
+  if (byId("exp-proxy-mark-used-wrap")) byId("exp-proxy-mark-used-wrap").hidden = !isProxyLines;
 
   const targets = exportTargetAccounts();
   let pwdCount = 0;
@@ -4198,6 +4288,16 @@ function updateExportSummary() {
   let rtCount = 0;
   let proxyCount = 0;
   let agyReadyCount = 0;
+  let reusedConflictCount = 0;
+  let batchDupCount = 0;
+  let sameOwnerReexportCount = 0;
+  const forbidReused = Boolean(byId("exp-agy-forbid-reused")?.checked);
+  const autoSwap = Boolean(byId("exp-agy-auto-swap")?.checked);
+  const usedHosts = state.proxyUsedHosts || {};
+  const seenPreviewHosts = new Set();
+  const unusedPoolAvail = state.proxyPool.filter((p) => !p.agyUsed && p.lastOk !== false && p.host && !usedHosts[p.host]).length;
+  let swapUsed = 0;
+
   for (const acc of targets) {
     const sec = state.secretsMap.get(acc.id);
     if (sec?.hasPassword) pwdCount += 1;
@@ -4205,16 +4305,56 @@ function updateExportSummary() {
     if (acc.recoveryEmail) recCount += 1;
     const hasRt = rtPanel.hasToken(acc.id);
     if (hasRt) rtCount += 1;
+    const poolEntry = findPoolEntry(acc.proxyId);
     const hasProxy = acc.networkMode === "proxy" && Boolean(acc.proxyId || sec?.hasProxy);
     if (hasProxy) proxyCount += 1;
     const okState = !byId("exp-agy-only-ok")?.checked || (acc.antigravityState !== "restricted" && acc.antigravityState !== "ineligible");
-    const proxyOk = !byId("exp-agy-require-proxy")?.checked || hasProxy;
-    if (hasRt && okState && proxyOk) agyReadyCount += 1;
+    if (!hasRt || !okState) continue;
+
+    let host = "";
+    if (hasProxy) {
+      host = String(poolEntry?.host || "").toLowerCase();
+      if (!host) {
+        const disp = String(poolEntry?.maskedUrl || sec?.proxyDisplay || acc.proxyLabel || "");
+        const hm = disp.match(/@([^/:]+)(?::\d+)?/) || disp.match(/\/\/([^/:]+)/);
+        if (hm) host = hm[1].toLowerCase();
+      }
+    }
+    const usedRec = host ? usedHosts[host] : null;
+    const isSameOwner = Boolean(
+      usedRec &&
+      ((usedRec.accountId && usedRec.accountId === acc.id) ||
+        (usedRec.email && usedRec.email.toLowerCase() === acc.email.toLowerCase())),
+    );
+    const isCrossReuse = Boolean(forbidReused && usedRec && !isSameOwner);
+    const isBatchDup = Boolean(forbidReused && host && seenPreviewHosts.has(host));
+
+    if ((!hasProxy && byId("exp-agy-require-proxy")?.checked) || isCrossReuse || isBatchDup) {
+      if (autoSwap && swapUsed < unusedPoolAvail) {
+        swapUsed += 1;
+        agyReadyCount += 1;
+      } else if (isCrossReuse) {
+        reusedConflictCount += 1;
+      } else if (isBatchDup) {
+        batchDupCount += 1;
+      }
+      continue;
+    }
+
+    if (host) seenPreviewHosts.add(host);
+    if (isSameOwner) sameOwnerReexportCount += 1;
+    agyReadyCount += 1;
   }
 
   if (isAgy) {
+    const extraNotes = [];
+    if (sameOwnerReexportCount > 0) extraNotes.push(`同号重导 ${sameOwnerReexportCount}`);
+    if (reusedConflictCount > 0) extraNotes.push(`跨号 IP 冲突将跳过 ${reusedConflictCount}`);
+    if (batchDupCount > 0) extraNotes.push(`同批 IP 重复将跳过 ${batchDupCount}`);
+    if (autoSwap) extraNotes.push(`池内未导 AGY 可替补 ${unusedPoolAvail} 个`);
+    const extraStr = extraNotes.length ? ` · ${extraNotes.join(" · ")}` : "";
     byId("exp-agy-hint").textContent = targets.length > 0
-      ? `预计导出 ${agyReadyCount} / ${targets.length} 条 AGY 批量上号 JSON（有 RT ${rtCount} · 独立代理 ${proxyCount}，单次上限 500 条 / 2 MiB）。`
+      ? `预计导出 ${agyReadyCount} / ${targets.length} 条 AGY 批量上号 JSON（有 RT ${rtCount} · 独立代理 ${proxyCount}${extraStr}）。`
       : "当前范围内没有可导出的账号。";
     byId("export-copy-btn").textContent = "一键复制 JSON";
     byId("export-download-btn").textContent = "下载 .json 文件";
@@ -4239,10 +4379,31 @@ function updateExportSummary() {
   }
 }
 
+function renderExportAgyConflicts(conflicts = []) {
+  const box = byId("exp-agy-conflicts");
+  if (!box) return;
+  box.replaceChildren();
+  if (!Array.isArray(conflicts) || conflicts.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.append(node("div", `⚠ 以下 ${conflicts.length} 个账号因 AGY IP 冲突已跳过（未包含在导出结果中）：`, "cards-dedup-email"));
+  for (const c of conflicts.slice(0, 60)) {
+    const row = node("div", "", "cards-dedup-row");
+    row.append(node("span", c.email, "cards-dedup-email"), node("span", c.reason, "cards-dedup-meta"));
+    box.append(row);
+  }
+  if (conflicts.length > 60) {
+    box.append(node("div", `… 还有 ${conflicts.length - 60} 条冲突`, "cards-dedup-meta"));
+  }
+}
+
 function openExportDialog(preferredScope = "", preferredFormat = "") {
   const fb = byId("export-feedback");
   fb.textContent = "";
   fb.classList.remove("rt-error");
+  renderExportAgyConflicts([]);
   if (preferredScope) {
     byId("export-scope").value = preferredScope;
   } else {
@@ -4261,6 +4422,7 @@ function openExportDialog(preferredScope = "", preferredFormat = "") {
 async function runExportAccounts(mode) {
   const fb = byId("export-feedback");
   fb.classList.remove("rt-error");
+  renderExportAgyConflicts([]);
   const targets = exportTargetAccounts();
   if (targets.length === 0) {
     fb.textContent = "没有可导出的账号。";
@@ -4280,20 +4442,37 @@ async function runExportAccounts(mode) {
         convertProxySellerToSocks5: Boolean(byId("exp-convert-socks5")?.checked),
         onlyAvailable: Boolean(byId("exp-agy-only-ok")?.checked),
         requireProxy: Boolean(byId("exp-agy-require-proxy")?.checked),
+        forbidReusedHost: Boolean(byId("exp-agy-forbid-reused")?.checked),
+        allowSameAccountReexport: true,
+        markProxyUsed: Boolean(byId("exp-agy-mark-used")?.checked),
+        autoSwapUnusedProxy: Boolean(byId("exp-agy-auto-swap")?.checked),
       });
       const skipNotes = [];
       if (res.skippedNoRt) skipNotes.push(`无 RT ${res.skippedNoRt}`);
       if (res.skippedNoProxy) skipNotes.push(`无代理 ${res.skippedNoProxy}`);
       if (res.skippedBanned) skipNotes.push(`封号/不符 ${res.skippedBanned}`);
-      const skipSuffix = skipNotes.length ? `（已自动跳过：${skipNotes.join("，")}）` : "";
+      if (res.skippedReusedProxy) skipNotes.push(`IP 已被他号用过 ${res.skippedReusedProxy}`);
+      if (res.skippedBatchDupProxy) skipNotes.push(`同批 IP 重复 ${res.skippedBatchDupProxy}`);
+      const metaNotes = [];
+      if (res.sameAccountReexportCount) metaNotes.push(`同号重导 ${res.sameAccountReexportCount}`);
+      if (res.autoSwappedCount) metaNotes.push(`自动替补新 IP ${res.autoSwappedCount}`);
+      if (res.markedHosts) metaNotes.push(`新标 AGY 已用 ${res.markedHosts} 个 IP`);
+      const skipSuffix = skipNotes.length ? `（已跳过：${skipNotes.join("，")}）` : "";
+      const metaSuffix = metaNotes.length ? ` · ${metaNotes.join(" · ")}` : "";
+      renderExportAgyConflicts(res.skippedConflicts || []);
+
       if (mode === "copy") {
         await navigator.clipboard.writeText(res.compactText);
-        fb.textContent = `✓ 已复制 ${res.count} 条 AGY 批量上号 JSON 到剪贴板${skipSuffix}。`;
-        message(`已复制 ${res.count} 条 AGY 批量上号 JSON${skipSuffix}。`);
+        fb.textContent = `✓ 已复制 ${res.count} 条 AGY 批量上号 JSON 到剪贴板${metaSuffix}${skipSuffix}。`;
+        message(`已复制 ${res.count} 条 AGY 批量上号 JSON${metaSuffix}${skipSuffix}。`);
       } else {
         downloadTextFile(res.text, res.filename, res.mime);
-        fb.textContent = `✓ 已导出 ${res.count} 条 AGY 批量上号 JSON 至 ${res.filename}${skipSuffix}。`;
-        message(`已导出 AGY 批量上号 JSON（${res.count} 条）。`);
+        fb.textContent = `✓ 已导出 ${res.count} 条 AGY 批量上号 JSON 至 ${res.filename}${metaSuffix}${skipSuffix}。`;
+        message(`已导出 AGY 批量上号 JSON（${res.count} 条${metaSuffix}）。`);
+      }
+      if (res.markedHosts > 0 || res.markedNodes > 0 || res.autoSwappedCount > 0) {
+        await loadWorkspace();
+        updateExportSummary();
       }
       return;
     }
@@ -4303,15 +4482,20 @@ async function runExportAccounts(mode) {
         accountIds: targets.map((a) => a.id),
         convertProxySellerToSocks5: Boolean(byId("exp-convert-socks5")?.checked),
         uniqueOnly: true,
+        markProxyUsed: Boolean(byId("exp-proxy-mark-used")?.checked),
       });
+      const markNote = res.markedHosts > 0 ? `（已标为 AGY 已用 ${res.markedHosts} 个 IP）` : "";
       if (mode === "copy") {
         await navigator.clipboard.writeText(res.text);
-        fb.textContent = `✓ 已复制 ${res.count} 条去重代理连接串到剪贴板。`;
-        message(`已复制 ${res.count} 条代理连接串。`);
+        fb.textContent = `✓ 已复制 ${res.count} 条去重代理连接串到剪贴板${markNote}。`;
+        message(`已复制 ${res.count} 条代理连接串${markNote}。`);
       } else {
         downloadTextFile(res.text, res.filename, res.mime);
-        fb.textContent = `✓ 已导出 ${res.count} 条代理连接串到 ${res.filename}。`;
-        message(`已导出 ${res.count} 条代理连接串。`);
+        fb.textContent = `✓ 已导出 ${res.count} 条代理连接串到 ${res.filename}${markNote}。`;
+        message(`已导出 ${res.count} 条代理连接串${markNote}。`);
+      }
+      if (res.markedHosts > 0 || res.markedNodes > 0) {
+        await loadWorkspace();
       }
       return;
     }
@@ -5620,13 +5804,16 @@ byId("pool-test-all").addEventListener("click", async () => {
 byId("pool-assign-rr").addEventListener("click", async () => {
   try {
     const hasSelected = state.selected.size > 0;
+    const onlyAgyUnused = Boolean(byId("pool-assign-only-unused")?.checked);
     const res = await invoke("proxy_pool_assign", {
       mode: "round_robin",
       accountIds: hasSelected ? [...state.selected] : [],
       onlyUnassigned: !hasSelected,
+      onlyAgyUnused,
     });
     await loadWorkspace();
-    poolFeedback(`✓ 已按负载最轻均衡分配代理给 ${res.assigned} 个账号（使用 ${res.usedProxies} 个可用节点）。`);
+    const note = onlyAgyUnused ? "（仅用未导过 AGY 的节点）" : "";
+    poolFeedback(`✓ 已按负载最轻均衡分配代理给 ${res.assigned} 个账号（使用 ${res.usedProxies} 个可用节点）${note}。`);
     message(`已均衡分配代理给 ${res.assigned} 个账号。`);
   } catch (error) {
     const msg = String(error.message || error);
@@ -5637,17 +5824,57 @@ byId("pool-assign-rr").addEventListener("click", async () => {
 });
 byId("pool-assign-random-unauth").addEventListener("click", async () => {
   try {
+    const onlyAgyUnused = Boolean(byId("pool-assign-only-unused")?.checked);
     const res = await invoke("proxy_pool_assign", {
       mode: "random",
       onlyUnauthorized: true,
+      onlyAgyUnused,
     });
     await loadWorkspace();
-    poolFeedback(`✓ 已随机均衡分配代理给 ${res.assigned} 个未授权账号（使用 ${res.usedProxies} 个可用节点）。`);
+    const note = onlyAgyUnused ? "（仅用未导过 AGY 的节点）" : "";
+    poolFeedback(`✓ 已随机均衡分配代理给 ${res.assigned} 个未授权账号（使用 ${res.usedProxies} 个可用节点）${note}。`);
     message(`已随机分配代理给 ${res.assigned} 个未授权账号。`);
   } catch (error) {
     poolFeedback(String(error.message || error), true);
   }
 });
+for (const [btnId, mode] of [["pool-filter-all", "all"], ["pool-filter-unused", "unused"], ["pool-filter-used", "used"]]) {
+  byId(btnId)?.addEventListener("click", () => {
+    state.poolAgyFilter = mode;
+    renderProxyPoolList();
+  });
+}
+byId("pool-import-used-toggle")?.addEventListener("click", () => {
+  const box = byId("pool-import-used-box");
+  if (!box) return;
+  box.hidden = !box.hidden;
+  if (!box.hidden) byId("pool-used-paste")?.focus();
+});
+byId("pool-import-used-cancel")?.addEventListener("click", () => {
+  const box = byId("pool-import-used-box");
+  if (box) box.hidden = true;
+});
+byId("pool-import-used-run")?.addEventListener("click", async () => {
+  const text = byId("pool-used-paste")?.value || "";
+  if (!text.trim()) {
+    poolFeedback("请先粘贴历史已上台的 IP 列表、代理连接串或 AGY JSON。", true);
+    return;
+  }
+  try {
+    const res = await invoke("proxy_pool_import_agy_used", { text, note: "历史导入" });
+    byId("pool-used-paste").value = "";
+    if (byId("pool-import-used-box")) byId("pool-import-used-box").hidden = true;
+    await loadWorkspace();
+    renderProxyPoolList();
+    poolFeedback(`🔒 已识别 ${res.extractedHosts} 个入口主机，新增标记 ${res.markedHosts} 个主机（匹配代理池 ${res.markedNodes} 个节点）为「AGY 已用」。`);
+    message(`已导入 ${res.extractedHosts} 个历史 AGY 已用 IP。`);
+  } catch (error) {
+    poolFeedback(String(error.message || error), true);
+  }
+});
+for (const cid of ["exp-agy-forbid-reused", "exp-agy-auto-swap", "exp-agy-mark-used", "exp-proxy-mark-used"]) {
+  byId(cid)?.addEventListener("change", updateExportSummary);
+}
 byId("pool-clear-selected").addEventListener("click", async () => {
   const hasSelected = state.selected.size > 0;
   if (!hasSelected && !(await appConfirm("当前未勾选任何账号，确定把全部账号改回「跟随本机代理」吗？", { title: "恢复跟随系统代理", confirmText: "全部恢复", danger: true }))) {
