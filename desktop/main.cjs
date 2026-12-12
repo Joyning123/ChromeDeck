@@ -30,6 +30,7 @@ const trashMod = require("./trash.cjs");
 const updaterMod = require("./updater.cjs");
 const verifyMod = require("./verify.cjs");
 const verifyFlowMod = require("../lib/verify-flow.js");
+const waveAMod = require("./wave-a.cjs");
 const { buildZip } = require("./zip.cjs");
 const APP_VERSION = String(require("../package.json").version || "0.11.0");
 
@@ -490,7 +491,11 @@ async function handleImportBatchCards(args) {
   const s = getStore();
   const secVault = getSecretsVault();
   const vaultHandle = getVault();
-  const rows = batchImportMod.parseBatchCards(args?.text || "");
+  const rawRows = batchImportMod.parseBatchCards(args?.text || "");
+  const dedup = waveAMod.analyzeBatchCardsDedup(rawRows, s.list());
+  const duplicatePolicy = ["skip", "merge", "overwrite"].includes(args?.duplicatePolicy)
+    ? args.duplicatePolicy
+    : "overwrite";
 
   const rawTags = args?.defaultTags;
   const defaultTags = Array.isArray(rawTags)
@@ -519,11 +524,22 @@ async function handleImportBatchCards(args) {
 
   let created = 0;
   let updated = 0;
+  let skippedDuplicates = 0;
   const rtToWrite = [];
   const importedAccounts = [];
+  const createdIds = [];
+  const updatedIds = [];
+  const skippedExistingIds = [];
 
-  for (const row of rows) {
+  for (const row of dedup.uniqueRows) {
     const existing = existingByEmail.get(row.email.toLowerCase()) || existingByCanonical.get(storeMod.canonicalEmailKey(row.email)) || null;
+    if (existing && duplicatePolicy === "skip") {
+      skippedDuplicates += 1;
+      skippedExistingIds.push(existing.id);
+      continue;
+    }
+
+    const isMerge = Boolean(existing && duplicatePolicy === "merge");
     const mergedTags = [...new Set([...(existing?.tags || []), ...defaultTags])];
     const draft = existing
       ? {
@@ -532,24 +548,37 @@ async function handleImportBatchCards(args) {
           tags: mergedTags,
           notes: existing.notes,
           authorization: existing.authorization,
-          recoveryEmail: row.recoveryEmail || existing.recoveryEmail,
+          recoveryEmail: isMerge
+            ? (existing.recoveryEmail || row.recoveryEmail)
+            : (row.recoveryEmail || existing.recoveryEmail),
           twoFactor: row.totpSecret ? "enabled" : existing.twoFactor,
           subscription: existing.subscription,
           subscriptionExpires: existing.subscriptionExpires,
           checkedOn: existing.checkedOn,
-          region: defaultRegion || existing.region,
+          region: isMerge
+            ? (existing.region || defaultRegion)
+            : (defaultRegion || existing.region),
           termsEffectiveDate: existing.termsEffectiveDate || "",
           ageStatus: existing.ageStatus || "unknown",
           paymentProfileStatus: existing.paymentProfileStatus || "unknown",
-          accountGroup: defaultAccountGroup || existing.accountGroup || "",
-          networkMode: defaultNetworkMode || existing.networkMode,
+          accountGroup: isMerge
+            ? (existing.accountGroup || defaultAccountGroup || "")
+            : (defaultAccountGroup || existing.accountGroup || ""),
+          networkMode: isMerge
+            ? (existing.networkMode || defaultNetworkMode || "system")
+            : (defaultNetworkMode || existing.networkMode),
           exitRegion: existing.exitRegion,
-          proxyLabel: defaultProxyLabel || existing.proxyLabel,
+          proxyLabel: isMerge
+            ? (existing.proxyLabel || defaultProxyLabel)
+            : (defaultProxyLabel || existing.proxyLabel),
           proxyId: existing.proxyId || "",
           launchUrl: existing.launchUrl,
           profileColor: existing.profileColor,
           antigravityState: existing.antigravityState,
           antigravityCheckedOn: existing.antigravityCheckedOn,
+          consoleVerified: existing.consoleVerified || "unknown",
+          consoleVerifiedAt: existing.consoleVerifiedAt || "",
+          verifyPassCount: Number(existing.verifyPassCount) || 0,
           createdAt: existing.createdAt || "",
           browserEngine: existing.browserEngine || "chrome",
           fpTemplate: existing.fpTemplate || "",
@@ -598,29 +627,37 @@ async function handleImportBatchCards(args) {
         };
 
     const saved = s.save(draft, existing?.id || null);
-    if (existing) updated += 1;
-    else created += 1;
+    if (existing) {
+      updated += 1;
+      updatedIds.push(saved.id);
+    } else {
+      created += 1;
+      createdIds.push(saved.id);
+    }
     existingByEmail.set(saved.email.toLowerCase(), saved);
-    importedAccounts.push({ id: saved.id, email: saved.email });
+    existingByCanonical.set(storeMod.canonicalEmailKey(saved.email), saved);
+    importedAccounts.push({ id: saved.id, email: saved.email, isNew: !existing });
 
-    // 合并写入 DPAPI 加密安全凭据（已有字段不因空值丢失）
+    // 合并写入 DPAPI 加密安全凭据（merge 模式下仅补填缺失凭据，不覆盖已有密码/2FA）
     let prevSec = null;
     try { prevSec = secVault.get(saved.id); } catch { prevSec = null; }
+    const useNewTotp = isMerge ? (!prevSec?.totpSecret && Boolean(row.totpSecret)) : Boolean(row.totpSecret);
     const nextSec = {
-      password: row.password || prevSec?.password || "",
-      totpSecret: row.totpSecret || prevSec?.totpSecret || "",
-      totpDigits: row.totpSecret ? row.totpDigits : (prevSec?.totpDigits || 6),
-      totpPeriod: row.totpSecret ? row.totpPeriod : (prevSec?.totpPeriod || 30),
-      totpAlgorithm: row.totpSecret ? row.totpAlgorithm : (prevSec?.totpAlgorithm || "SHA1"),
+      password: isMerge ? (prevSec?.password || row.password || "") : (row.password || prevSec?.password || ""),
+      totpSecret: useNewTotp ? row.totpSecret : (prevSec?.totpSecret || ""),
+      totpDigits: useNewTotp ? row.totpDigits : (prevSec?.totpDigits || 6),
+      totpPeriod: useNewTotp ? row.totpPeriod : (prevSec?.totpPeriod || 30),
+      totpAlgorithm: useNewTotp ? row.totpAlgorithm : (prevSec?.totpAlgorithm || "SHA1"),
       recoveryCodes: prevSec?.recoveryCodes || "",
-      proxyUrl: defaultProxyUrl || prevSec?.proxyUrl || "",
+      proxyUrl: isMerge ? (prevSec?.proxyUrl || defaultProxyUrl || "") : (defaultProxyUrl || prevSec?.proxyUrl || ""),
     };
     if (nextSec.password || nextSec.totpSecret || nextSec.recoveryCodes || nextSec.proxyUrl) {
       secVault.put(saved.id, nextSec);
     }
 
-    // 若文本行携带 refresh_token，先收集待处理队列（支持可选联网核验归属防串号）
-    if (row.refreshToken) {
+    // 若文本行携带 refresh_token，先收集待处理队列（merge 模式下仅当库内尚无 RT 时补填）
+    const existingRt = isMerge ? vaultHandle.get(saved.id) : null;
+    if (row.refreshToken && !(isMerge && existingRt?.refreshToken)) {
       rtToWrite.push({
         account: saved,
         refreshToken: row.refreshToken,
@@ -726,14 +763,22 @@ async function handleImportBatchCards(args) {
   }
 
   floating?.pushState();
+  const allMatchedIds = [...new Set([...createdIds, ...updatedIds, ...skippedExistingIds])];
   return {
-    total: rows.length,
+    total: dedup.totalUnique,
+    totalRaw: dedup.totalRaw,
+    internalDupCount: dedup.internalDupCount,
     created,
     updated,
+    skippedDuplicates,
     rtSaved: rtSavedCount,
     rtMismatched,
     rtInvalid,
     accounts: importedAccounts,
+    createdIds,
+    updatedIds,
+    skippedExistingIds,
+    allMatchedIds,
   };
 }
 
@@ -2209,6 +2254,131 @@ async function handleProxyPoolAssign(args) {
     });
   }
   return { assigned: targets.length, proxyName: chosen.name };
+}
+
+async function handlePreviewBatchCards(args) {
+  const raw = String(args?.text || "");
+  const base = batchImportMod.previewBatchCards(raw);
+  if (!base.ok || base.empty) {
+    return {
+      ...base,
+      totalUnique: 0,
+      internalDupCount: 0,
+      freshCount: 0,
+      duplicateCount: 0,
+      duplicates: [],
+    };
+  }
+  const rows = batchImportMod.parseBatchCards(raw);
+  const dedup = waveAMod.analyzeBatchCardsDedup(rows, getStore().list());
+  return {
+    ...base,
+    totalUnique: dedup.totalUnique,
+    internalDupCount: dedup.internalDupCount,
+    freshCount: dedup.freshCount,
+    duplicateCount: dedup.duplicateCount,
+    duplicates: dedup.duplicates.slice(0, 200),
+  };
+}
+
+async function handleProxyPoolReclaimPreview(args) {
+  const s = getStore();
+  const accounts = s.list();
+  const usage = s.usageOverview();
+  const poolItems = getProxyPool().list().items;
+  const result = waveAMod.evaluateProxyReclaim(accounts, usage.accounts || {}, args || {});
+  const loadBefore = waveAMod.summarizeProxyPoolLoad(accounts, poolItems);
+  return {
+    ...result,
+    loadBefore,
+  };
+}
+
+async function handleProxyPoolReclaimApply(args) {
+  const s = getStore();
+  const reqIds = Array.isArray(args?.accountIds) ? args.accountIds.filter(Boolean) : [];
+  if (reqIds.length === 0) throw new Error("请至少勾选 1 个待回收代理的账号。");
+  const idSet = new Set(reqIds);
+  const fallbackMode = args?.fallbackMode === "direct" ? "direct" : "system";
+  const allBefore = s.list();
+  const poolItems = getProxyPool().list().items;
+  const loadBefore = waveAMod.summarizeProxyPoolLoad(allBefore, poolItems);
+
+  let unbound = 0;
+  const touchedProxies = new Set();
+  for (const acc of allBefore) {
+    if (!idSet.has(acc.id)) continue;
+    const isBound = acc.networkMode === "proxy" || Boolean(String(acc.proxyId || "").trim());
+    if (!isBound) continue;
+    if (acc.proxyId) touchedProxies.add(acc.proxyId);
+    syncAccountCheckMetadata(acc.id, {
+      networkMode: fallbackMode,
+      proxyId: "",
+      proxyLabel: "",
+    });
+    unbound += 1;
+  }
+
+  const allAfter = s.list();
+  const loadAfter = waveAMod.summarizeProxyPoolLoad(allAfter, poolItems);
+  floating?.pushState();
+  return {
+    unbound,
+    proxiesTouched: touchedProxies.size,
+    fallbackMode,
+    loadBefore,
+    loadAfter,
+  };
+}
+
+async function handleMatchAccountList(args) {
+  const text = String(args?.text || "");
+  const emails = waveAMod.extractEmailsFromText(text);
+  const result = waveAMod.matchEmailListAgainstAccounts(emails, getStore().list());
+  return {
+    ...result,
+    emails,
+  };
+}
+
+async function handleExtractEmailsFromFile(args) {
+  let fileName = String(args?.fileName || "").trim();
+  let buf = null;
+
+  if (args?.base64) {
+    buf = Buffer.from(String(args.base64), "base64");
+    if (buf.length > 20 * 1024 * 1024) throw new Error("文件超过 20 MB，请拆分后再筛选。");
+  } else if (args?.filePath) {
+    const filePath = String(args.filePath).trim();
+    buf = readFileSync(filePath);
+    if (buf.length > 20 * 1024 * 1024) throw new Error("文件超过 20 MB，请拆分后再筛选。");
+    fileName = fileName || path.basename(filePath);
+  } else {
+    const pick = await dialog.showOpenDialog(window || null, {
+      title: "选择包含邮箱名单的文件（支持 Excel / CSV / TXT / JSON）",
+      properties: ["openFile"],
+      filters: [
+        { name: "表格与文本名单", extensions: ["xlsx", "csv", "txt", "tsv", "json"] },
+        { name: "所有文件", extensions: ["*"] },
+      ],
+    });
+    if (pick.canceled || !pick.filePaths?.length) {
+      return { canceled: true };
+    }
+    const picked = pick.filePaths[0];
+    buf = readFileSync(picked);
+    if (buf.length > 20 * 1024 * 1024) throw new Error("文件超过 20 MB，请拆分后再筛选。");
+    fileName = path.basename(picked);
+  }
+
+  const emails = waveAMod.extractEmailsFromBuffer(buf, fileName);
+  const result = waveAMod.matchEmailListAgainstAccounts(emails, getStore().list());
+  return {
+    canceled: false,
+    fileName,
+    emails,
+    ...result,
+  };
 }
 
 async function handleOpenDataDir() {
@@ -4150,8 +4320,10 @@ const handlers = {
       rtInvalid,
     };
   },
-  preview_batch_cards: async (args) => batchImportMod.previewBatchCards(String(args?.text || "")),
+  preview_batch_cards: handlePreviewBatchCards,
   import_batch_cards: handleImportBatchCards,
+  match_account_list: handleMatchAccountList,
+  extract_emails_from_file: handleExtractEmailsFromFile,
   export_accounts_csv: handleExportAccountsCsv,
   account_copy_bundle: handleAccountCopyBundle,
   account_copy_proxy: handleAccountCopyProxy,
@@ -4531,6 +4703,8 @@ const handlers = {
   proxy_pool_test_all: handleProxyPoolTestAll,
   proxy_pool_assign: handleProxyPoolAssign,
   proxy_pool_copy: handleProxyPoolCopy,
+  proxy_pool_reclaim_preview: handleProxyPoolReclaimPreview,
+  proxy_pool_reclaim_apply: handleProxyPoolReclaimApply,
   fivesim_get_config: async () => getFiveSimStore().getPublic(),
   fivesim_save_config: async (args) => {
     const saved = getFiveSimStore().save(args);

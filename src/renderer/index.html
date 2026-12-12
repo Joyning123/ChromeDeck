@@ -218,6 +218,11 @@
                 <span class="di-title">批量自动补填生日</span>
                 <span class="di-sub">为「缺生日」账号自动填成年日期并清标</span>
               </button>
+              <div class="dropdown-sep" role="separator"></div>
+              <button type="button" class="dropdown-item" id="batch-reclaim-proxy-btn" role="menuitem">
+                <span class="di-title">♻ 一键回收 / 解绑代理</span>
+                <span class="di-sub">按封号、已出售、无周额度等条件批量释放 IP</span>
+              </button>
             </div>
           </div>
           <button type="button" class="button vq-toolbar-btn" id="verify-queue-button" data-ag-only="1" title="串行验证队列：先筛选有手机号输入框的待验证账号，人工点击开始后逐个执行">
@@ -361,9 +366,13 @@
           <div class="toolbar-row-primary">
             <label class="search">
               <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input type="search" id="search" aria-label="搜索账号" placeholder="搜索邮箱、名称、分组、标签、备注、订阅或家庭组">
+              <input type="search" id="search" aria-label="搜索账号" placeholder="搜索邮箱、名称、分组、标签、备注、订阅或家庭组（粘贴多邮箱可批量筛选）">
               <button type="button" class="kbd-trigger" id="cmd-palette-btn" title="快速命令与直达任意账号 (Ctrl+K)">Ctrl+K</button>
             </label>
+            <button type="button" class="mini-btn list-filter-trigger" id="batch-list-filter-btn" title="粘贴多行邮箱或拖入 Excel/CSV/TXT，一键批量筛选并勾选已有账号">
+              <span>📋 批量筛选</span>
+              <span id="batch-list-filter-badge" class="lf-trigger-badge" hidden>0</span>
+            </button>
             <div class="account-filters">
               <select id="region-filter" aria-label="按账号地区筛选"><option value="">全部地区</option></select>
               <select id="expiry-filter" aria-label="按订阅到期筛选">
@@ -450,6 +459,15 @@
             </div>
           </div>
         </div>
+        <div id="list-filter-banner" class="list-filter-banner" hidden>
+          <span id="list-filter-banner-text" class="list-filter-banner-text">📋 批量名单筛选中</span>
+          <div class="list-filter-banner-actions">
+            <button type="button" class="mini-btn primary-mini" id="lf-banner-select">☑ 全选命中</button>
+            <button type="button" class="mini-btn" id="lf-banner-copy-unmatched" hidden>📋 复制未命中</button>
+            <button type="button" class="mini-btn" id="lf-banner-edit">调整名单</button>
+            <button type="button" class="mini-btn" id="lf-banner-clear">✕ 退出筛选</button>
+          </div>
+        </div>
         <div id="batch-select-bar" class="batch-select-bar" hidden>
           <span id="batch-select-count" class="batch-select-count">已勾选 0 个账号</span>
           <div class="batch-select-actions">
@@ -460,6 +478,7 @@
             <button type="button" class="mini-btn" id="sel-assign-group">移入分组</button>
             <button type="button" class="mini-btn" id="sel-assign-family">分配家庭组</button>
             <button type="button" class="mini-btn" id="sel-assign-proxy">分配代理池</button>
+            <button type="button" class="mini-btn" id="sel-unbind-proxy" title="将已勾选账号的代理改为跟随本机系统">解绑代理</button>
             <button type="button" class="mini-btn" id="sel-batch-settings">统一启动页/网络</button>
             <button type="button" class="mini-btn" id="sel-batch-check">批量测 RT</button>
             <button type="button" class="mini-btn" id="sel-batch-probe">批量测地区/付款/家庭</button>
@@ -1034,15 +1053,24 @@
             <input type="file" id="cards-file" accept=".txt,.csv,.json,text/plain,application/json" hidden>
           </div>
           <textarea id="cards-paste" rows="6" spellcheck="false"
-            placeholder="alice@gmail.com----YourPassword----JBSWY3DPEHPK3PXP----backup@outlook.com----1//0f...&#10;bob@gmail.com:YourPassword:JBSWY3DPEHPK3PXP:backup@outlook.com&#10;carol@gmail.com：YourPassword：JBSWY3DPEHPK3PXP：1//0f..."></textarea>
+            placeholder="可直接拖入 accounts-export-*.txt / .csv / .json 文件，或粘贴账号行：&#10;alice@gmail.com----YourPassword----JBSWY3DPEHPK3PXP----1//0e...&#10;bob@gmail.com:YourPassword:JBSWY3DPEHPK3PXP:backup@outlook.com"></textarea>
           <div class="import-meta-row">
             <span id="cards-preview-count" class="cell-secondary inline-status">尚未粘贴账号行</span>
+            <button type="button" class="mini-btn" id="cards-dedup-toggle" hidden>查看重复明细</button>
           </div>
+          <div id="cards-dedup-box" class="cards-dedup-box" hidden></div>
           <label class="checkbox-line">
             <input type="checkbox" id="cards-verify-rt" checked>
             <span><strong>行内携带 RT 时自动联网核验归属邮箱</strong>（拦截串号/失效 RT，通过后自动标为「已授权」）</span>
           </label>
           <div class="import-defaults-grid">
+            <label>库内重复账号处理
+              <select id="cards-dup-policy">
+                <option value="merge" selected>合并补全（保留原分组，仅补填缺失凭据）</option>
+                <option value="skip">跳过库内已有（只导入全新账号）</option>
+                <option value="overwrite">覆盖更新（按本次分组与凭据覆盖）</option>
+              </select>
+            </label>
             <label>导入到账号分组（可选）
               <input id="cards-default-group" type="text" list="custom-group-datalist" autocomplete="off" placeholder="留空不分组，可选或输新组名（如 朋友的号）">
             </label>
@@ -1070,7 +1098,10 @@
             <p id="cards-result-text" class="import-result-text"></p>
             <div id="cards-rt-conflicts" class="rt-mismatch-panel" hidden></div>
             <div class="import-result-actions">
-              <button type="button" class="button primary" id="cards-auto-login-imported">⚡ 后台自动登录刚导入账号</button>
+              <button type="button" class="button primary" id="cards-select-imported">☑ 一键勾选本次导入</button>
+              <button type="button" class="button" id="cards-select-created" hidden>☑ 仅勾选全新导入</button>
+              <button type="button" class="button" id="cards-filter-imported">🔍 仅筛选本次导入</button>
+              <button type="button" class="button" id="cards-auto-login-imported">⚡ 后台自动登录刚导入账号</button>
               <button type="button" class="button" id="cards-launch-oauth-first">拉起首号独立 Chrome 授权（带小浮窗）</button>
               <button type="button" class="button" id="cards-open-float-first">仅打开首号小浮窗</button>
             </div>
@@ -1328,6 +1359,7 @@
           <button type="button" class="button" id="pool-import-local">导入本机/Clash 节点</button>
           <button type="button" class="button" id="pool-assign-rr">均衡分配给勾选/未配代理账号</button>
           <button type="button" class="button" id="pool-assign-random-unauth">随机分配给未授权账号</button>
+          <button type="button" class="button" id="pool-reclaim-open">♻ 一键按条件回收代理</button>
           <button type="button" class="text-button" id="pool-clear-selected">把勾选账号改为跟随系统</button>
         </div>
 
@@ -1346,6 +1378,143 @@
       <footer class="dialog-actions">
         <p id="pool-feedback" class="rt-feedback" role="status"></p>
         <button type="button" class="button primary" id="pool-done">完成</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- 一键按条件回收 / 解绑代理弹窗 (v0.12.0 Wave A) -->
+  <dialog id="reclaim-proxy-dialog" class="rt-dialog wave-a-dialog" aria-labelledby="rp-title">
+    <form id="reclaim-proxy-form" method="dialog">
+      <header class="dialog-header">
+        <div>
+          <h2 id="rp-title">♻ 一键按条件回收 / 解绑代理</h2>
+          <p class="view-count">将满足以下任一条件的已绑代理账号解绑为「跟随本机代理」，快速释放 IP 负载，绝不删除账号数据。</p>
+        </div>
+        <button type="button" id="rp-close" class="icon-button" aria-label="关闭">×</button>
+      </header>
+      <div class="rt-body">
+        <div class="rp-conditions-card">
+          <div class="rp-conditions-grid">
+            <label class="checkbox-line rp-cond-item">
+              <input type="checkbox" id="rp-banned" checked>
+              <span>已封号 / 停用</span>
+              <span id="rp-cnt-banned" class="rp-cnt-pill">0</span>
+            </label>
+            <label class="checkbox-line rp-cond-item">
+              <input type="checkbox" id="rp-sold" checked>
+              <span>已出售分组</span>
+              <span id="rp-cnt-sold" class="rp-cnt-pill">0</span>
+            </label>
+            <label class="checkbox-line rp-cond-item">
+              <input type="checkbox" id="rp-zero-week" checked>
+              <span>无周额度</span>
+              <span id="rp-cnt-zero-week" class="rp-cnt-pill">0</span>
+            </label>
+            <label class="checkbox-line rp-cond-item">
+              <input type="checkbox" id="rp-ineligible">
+              <span>资格 / 地区不符</span>
+              <span id="rp-cnt-ineligible" class="rp-cnt-pill">0</span>
+            </label>
+            <label class="checkbox-line rp-cond-item">
+              <input type="checkbox" id="rp-qr-face">
+              <span>仅扫码 / 人脸拦截</span>
+              <span id="rp-cnt-qr-face" class="rp-cnt-pill">0</span>
+            </label>
+            <label class="rp-inline-field">
+              <span>额外回收分组</span>
+              <select id="rp-custom-group">
+                <option value="">不按分组额外回收</option>
+              </select>
+            </label>
+          </div>
+          <div class="rp-sub-options">
+            <label class="rp-inline-field">
+              <span>周额度阈值</span>
+              <select id="rp-week-threshold">
+                <option value="0.5" selected>显示 0%（&lt; 0.5%，默认）</option>
+                <option value="1">不足 1%（&lt; 1%）</option>
+                <option value="5">不足 5%（&lt; 5%）</option>
+              </select>
+            </label>
+            <label class="checkbox-line">
+              <input type="checkbox" id="rp-ignore-stale" checked>
+              <span>跳过已过重置时间的旧记录（不误杀未刷新号）</span>
+            </label>
+            <label class="rp-inline-field">
+              <span>解绑后网络</span>
+              <select id="rp-fallback-mode">
+                <option value="system" selected>跟随本机代理</option>
+                <option value="direct">强制直连</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="rp-preview-bar">
+          <span id="rp-preview-summary" class="rp-preview-summary">正在统计命中账号…</span>
+          <div class="rp-preview-acts">
+            <button type="button" class="mini-btn" id="rp-select-all">全选</button>
+            <button type="button" class="mini-btn" id="rp-select-none">全不选</button>
+          </div>
+        </div>
+        <div id="rp-list" class="rp-list"></div>
+      </div>
+      <footer class="dialog-actions">
+        <p id="rp-feedback" class="rt-feedback" role="status"></p>
+        <button type="button" class="button" id="rp-cancel">取消</button>
+        <button type="button" class="button primary" id="rp-confirm">确认回收代理</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- 批量名单 / 表格筛选与一键勾选弹窗 (v0.12.0 Wave A) -->
+  <dialog id="list-filter-dialog" class="rt-dialog wave-a-dialog" aria-labelledby="lf-title">
+    <form id="list-filter-form" method="dialog">
+      <header class="dialog-header">
+        <div>
+          <h2 id="lf-title">📋 批量名单筛选与一键勾选</h2>
+          <p class="view-count">粘贴任意含邮箱的文本、Excel 列或卡密行，或直接拖入 / 选择 <code>.xlsx / .csv / .txt / .json</code> 文件，瞬时对照工作台并一键勾选。</p>
+        </div>
+        <button type="button" id="lf-close" class="icon-button" aria-label="关闭">×</button>
+      </header>
+      <div class="rt-body">
+        <div class="lf-input-head">
+          <span id="lf-source-hint" class="cell-secondary">粘贴邮箱名单或拖入 Excel / CSV / TXT 文件</span>
+          <div class="lf-input-btns">
+            <button type="button" class="mini-btn" id="lf-pick-file">📂 选择文件 (.xlsx / .csv / .txt)</button>
+            <button type="button" class="mini-btn" id="lf-clear-input">清空</button>
+          </div>
+        </div>
+        <textarea id="lf-input" rows="5" spellcheck="false"
+          placeholder="直接粘贴 Excel 复制的一列/多列内容、邮箱----RT、逗号/换行分隔邮箱，或把 .xlsx / .csv / .txt 文件直接拖到这里…"></textarea>
+
+        <div id="lf-summary-bar" class="lf-summary-bar" hidden>
+          <div class="lf-pills">
+            <span id="lf-pill-total" class="lf-stat-pill">提取 0</span>
+            <span id="lf-pill-matched" class="lf-stat-pill is-ok">命中 0</span>
+            <span id="lf-pill-unmatched" class="lf-stat-pill is-warn">未入库 0</span>
+          </div>
+          <div class="lf-tabs">
+            <button type="button" class="mini-btn is-active" id="lf-tab-matched">已命中</button>
+            <button type="button" class="mini-btn" id="lf-tab-unmatched">未入库</button>
+            <button type="button" class="mini-btn" id="lf-copy-unmatched" hidden>📋 复制未命中</button>
+            <button type="button" class="mini-btn" id="lf-import-unmatched" hidden>📥 去批量导入</button>
+          </div>
+        </div>
+
+        <div id="lf-preview-list" class="rp-list lf-preview-list" hidden></div>
+
+        <label class="checkbox-line">
+          <input type="checkbox" id="lf-append-selection">
+          <span>勾选时追加到现有已选账号（默认替换当前勾选）</span>
+        </label>
+      </div>
+      <footer class="dialog-actions">
+        <p id="lf-feedback" class="rt-feedback" role="status"></p>
+        <button type="button" class="button" id="lf-cancel">取消</button>
+        <button type="button" class="button" id="lf-only-filter" disabled>仅筛选命中</button>
+        <button type="button" class="button" id="lf-only-select" disabled>仅勾选命中</button>
+        <button type="button" class="button primary" id="lf-filter-and-select" disabled>🔍 筛选并全选命中</button>
       </footer>
     </form>
   </dialog>

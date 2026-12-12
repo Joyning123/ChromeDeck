@@ -30,7 +30,7 @@
   "scripts": {
     "ensure-electron": "node -e \"const fs=require('fs'),cp=require('child_process');if(!fs.existsSync('node_modules/electron/dist/electron.exe')&&fs.existsSync('node_modules/electron/install.js'))cp.execFileSync(process.execPath,['node_modules/electron/install.js'],{stdio:'inherit'})\"",
     "start": "npm run ensure-electron && electron .",
-    "test": "node --test desktop/rt.test.cjs desktop/v04.test.cjs lib/verify-flow.test.js desktop/queue.test.cjs",
+    "test": "node --test desktop/rt.test.cjs desktop/v04.test.cjs lib/verify-flow.test.js desktop/queue.test.cjs desktop/wave-a.test.cjs",
     "package:win": "node scripts/package-win.cjs"
   },
   "devDependencies": {

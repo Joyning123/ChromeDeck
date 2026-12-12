@@ -123,6 +123,7 @@ const state = {
   })(),
   usage: null,
   query: "",
+  listFilter: null,
   editing: null,
   opening: new Set(),
   closing: new Set(),
@@ -148,6 +149,7 @@ let totpTimer = null;
 let totpRefreshLock = false;
 let detectedProxyPresets = [];
 let lastImportedAccounts = [];
+let lastImportSummary = null;
 
 const form = byId("account-form");
 const accountDialog = byId("account-dialog");
@@ -155,6 +157,8 @@ const deleteDialog = byId("delete-dialog");
 const importDialog = byId("import-dialog");
 const settingsDialog = byId("settings-dialog");
 const proxyPoolDialog = byId("proxy-pool-dialog");
+const reclaimProxyDialog = byId("reclaim-proxy-dialog");
+const listFilterDialog = byId("list-filter-dialog");
 const exportDialog = byId("export-dialog");
 const fivesimDialog = byId("fivesim-dialog");
 const autoOAuthDialog = byId("auto-oauth-dialog");
@@ -888,7 +892,11 @@ function sortAccounts(list) {
 }
 
 function filteredAccounts() {
-  const list = state.accounts.filter((a) => matchesView(a) && matchesFilters(a) && matchesQuery(a));
+  const listIds = state.listFilter?.ids instanceof Set ? state.listFilter.ids : null;
+  const list = state.accounts.filter((a) => {
+    if (listIds && !listIds.has(a.id)) return false;
+    return matchesView(a) && matchesFilters(a) && matchesQuery(a);
+  });
   return sortAccounts(list);
 }
 
@@ -1302,12 +1310,13 @@ function renderNavigation() {
   const resetBtn = byId("reset-filters-btn");
   if (resetBtn) {
     const hasActiveFilter = Boolean(
-      state.query || state.region || state.expiry || state.notesOnly ||
+      state.query || state.listFilter || state.region || state.expiry || state.notesOnly ||
       state.statusFilter || state.paymentFilter || state.subscriptionFilter ||
       state.familyRoleFilter || state.customGroupFilter || state.tagFilter,
     );
     resetBtn.hidden = !hasActiveFilter;
   }
+  renderListFilterBanner();
   applyClassificationModeUi();
 }
 
@@ -3316,6 +3325,7 @@ function downloadTemplate(usage = false) {
 
 function clearFilters() {
   state.query = "";
+  state.listFilter = null;
   state.region = "";
   state.statusFilter = "";
   state.paymentFilter = "";
@@ -3550,33 +3560,80 @@ function switchImportTab(tab) {
 }
 
 let cardsPreviewTimer = null;
+let lastCardsPreview = null;
+function renderCardsDedupBox(duplicates = []) {
+  const box = byId("cards-dedup-box");
+  if (!box) return;
+  box.replaceChildren();
+  if (!Array.isArray(duplicates) || duplicates.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  for (const item of duplicates) {
+    const row = node("div", "", "cards-dedup-row");
+    row.append(node("span", item.email, "cards-dedup-email"));
+    const meta = [];
+    if (item.existingGroup) meta.push(`分组: ${item.existingGroup}`);
+    else meta.push("未分组");
+    if (item.existingState && antigravity[item.existingState]) {
+      meta.push(antigravity[item.existingState][0]);
+    }
+    row.append(node("span", meta.join(" · "), "cards-dedup-meta"));
+    box.append(row);
+  }
+}
+
 function updateCardsPreview() {
   const el = byId("cards-preview-count");
+  const toggleBtn = byId("cards-dedup-toggle");
+  const dedupBox = byId("cards-dedup-box");
   if (!el) return;
   const raw = byId("cards-paste").value;
   if (!raw.trim()) {
+    lastCardsPreview = null;
     el.textContent = "尚未粘贴账号行";
     el.className = "cell-secondary inline-status";
+    if (toggleBtn) toggleBtn.hidden = true;
+    if (dedupBox) { dedupBox.hidden = true; dedupBox.replaceChildren(); }
     return;
   }
   if (cardsPreviewTimer) clearTimeout(cardsPreviewTimer);
   cardsPreviewTimer = setTimeout(async () => {
     try {
       const p = await invoke("preview_batch_cards", { text: raw });
+      lastCardsPreview = p;
       if (p.empty) {
         el.textContent = "尚未粘贴账号行";
         el.className = "cell-secondary inline-status";
+        if (toggleBtn) toggleBtn.hidden = true;
+        if (dedupBox) { dedupBox.hidden = true; dedupBox.replaceChildren(); }
       } else if (p.ok) {
         const parts = [];
         if (p.withPassword) parts.push(`密码 ${p.withPassword}`);
         if (p.withTotp) parts.push(`2FA ${p.withTotp}`);
         if (p.withRecovery) parts.push(`辅邮 ${p.withRecovery}`);
         if (p.withRt) parts.push(`RT ${p.withRt}`);
-        el.textContent = `✓ 已识别 ${p.total} 条账号${parts.length ? `（${parts.join(" · ")}）` : ""}，点击「开始导入」自动加密入库`;
-        el.className = "cell-secondary inline-status is-ok";
+        const uniqueTotal = p.totalUnique ?? p.total;
+        const dedupParts = [];
+        if (typeof p.freshCount === "number") dedupParts.push(`全新 ${p.freshCount}`);
+        if (p.duplicateCount > 0) dedupParts.push(`库内重复 ${p.duplicateCount}`);
+        if (p.internalDupCount > 0) dedupParts.push(`文本自去重 ${p.internalDupCount}`);
+        const dedupStr = dedupParts.length ? ` · ${dedupParts.join(" · ")}` : "";
+        el.textContent = `✓ 已识别 ${uniqueTotal} 条账号${parts.length ? `（${parts.join(" · ")}）` : ""}${dedupStr}`;
+        el.className = p.duplicateCount > 0
+          ? "cell-secondary inline-status is-ok"
+          : "cell-secondary inline-status is-ok";
+        if (toggleBtn) {
+          toggleBtn.hidden = !(p.duplicateCount > 0);
+          toggleBtn.textContent = `查看重复 (${p.duplicateCount || 0})`;
+        }
+        renderCardsDedupBox(p.duplicates || []);
+        if (dedupBox && !(p.duplicateCount > 0)) dedupBox.hidden = true;
       } else {
         el.textContent = `⚠ 格式待检查：${p.error}`;
         el.className = "cell-secondary inline-status is-err";
+        if (toggleBtn) toggleBtn.hidden = true;
+        if (dedupBox) dedupBox.hidden = true;
       }
     } catch { /* ignore */ }
   }, 150);
@@ -3647,6 +3704,10 @@ function openImportDialog(tab = "cards") {
   byId("cards-default-region").value = "";
   byId("cards-default-network").value = "system";
   byId("cards-default-engine").value = "";
+  if (byId("cards-dup-policy")) byId("cards-dup-policy").value = "merge";
+  if (byId("cards-dedup-toggle")) byId("cards-dedup-toggle").hidden = true;
+  if (byId("cards-dedup-box")) { byId("cards-dedup-box").hidden = true; byId("cards-dedup-box").replaceChildren(); }
+  lastImportSummary = null;
   byId("cards-result-box").hidden = true;
   byId("import-feedback").textContent = "";
   byId("import-feedback").classList.remove("rt-error");
@@ -3673,6 +3734,7 @@ async function runBatchCardsImport() {
   renderCardsRtConflicts([], []);
   try {
     const importGroup = byId("cards-default-group")?.value.trim() || "";
+    const duplicatePolicy = byId("cards-dup-policy")?.value || "merge";
     const res = await invoke("import_batch_cards", {
       text,
       accountGroup: importGroup,
@@ -3680,36 +3742,71 @@ async function runBatchCardsImport() {
       region: byId("cards-default-region").value,
       networkMode: byId("cards-default-network").value,
       browserEngine: byId("cards-default-engine").value,
+      duplicatePolicy,
       verifyRt,
     });
+    lastImportSummary = res;
     lastImportedAccounts = res.accounts || [];
     clearFilters();
-    if (importGroup) setView("custom_group", importGroup);
+    if (importGroup && (res.created > 0 || duplicatePolicy === "overwrite")) {
+      setView("custom_group", importGroup);
+    }
     await loadWorkspace();
     const rtNote = res.rtSaved > 0 ? `，同时核验并入库 ${res.rtSaved} 条 RT` : "";
+    const skipNote = res.skippedDuplicates > 0 ? `，跳过库内重复 ${res.skippedDuplicates}` : "";
+    const intDupNote = res.internalDupCount > 0 ? `，文本内去重 ${res.internalDupCount}` : "";
     const misN = res.rtMismatched?.length || 0;
     const invN = res.rtInvalid?.length || 0;
     const conflictNote = (misN + invN) > 0 ? `（拦截串号 ${misN} · 失效 ${invN}）` : "";
-    const summaryText = `✓ 已导入 ${res.total} 个账号（新增 ${res.created}，更新 ${res.updated}${rtNote}）${conflictNote}，密码和 2FA 已 DPAPI 加密保管。`;
+    const summaryText = `✓ 已处理 ${res.total} 个唯一账号（新增 ${res.created}，更新 ${res.updated}${skipNote}${intDupNote}${rtNote}）${conflictNote}。`;
     byId("cards-result-text").textContent = summaryText;
     renderCardsRtConflicts(res.rtMismatched || [], res.rtInvalid || []);
+
+    const allIds = Array.isArray(res.allMatchedIds) && res.allMatchedIds.length > 0
+      ? res.allMatchedIds
+      : lastImportedAccounts.map((a) => a.id).filter(Boolean);
+    const createdIds = Array.isArray(res.createdIds) ? res.createdIds : [];
+    const selAllBtn = byId("cards-select-imported");
+    const selCreatedBtn = byId("cards-select-created");
+    const filterBtn = byId("cards-filter-imported");
     const autoLoginBtn = byId("cards-auto-login-imported");
     const launchFirstBtn = byId("cards-launch-oauth-first");
+    const openFloatBtn = byId("cards-open-float-first");
+
+    if (selAllBtn) {
+      selAllBtn.hidden = allIds.length === 0;
+      selAllBtn.textContent = (res.created === 0 && res.updated === 0 && res.skippedDuplicates > 0)
+        ? `☑ 一键勾选涉及的已有账号 (${allIds.length})`
+        : `☑ 一键勾选本次导入 (${allIds.length})`;
+    }
+    if (selCreatedBtn) {
+      const showCreatedOnly = createdIds.length > 0 && createdIds.length < allIds.length;
+      selCreatedBtn.hidden = !showCreatedOnly;
+      selCreatedBtn.textContent = `☑ 仅勾选全新导入 (${createdIds.length})`;
+    }
+    if (filterBtn) {
+      filterBtn.hidden = allIds.length === 0;
+      filterBtn.textContent = `🔍 仅筛选本次批次 (${allIds.length})`;
+    }
     const withPwdCount = lastImportedAccounts.filter((a) => state.secretsMap.get(a.id)?.hasPassword).length;
     if (autoLoginBtn) {
       autoLoginBtn.hidden = withPwdCount === 0;
       autoLoginBtn.textContent = `⚡ 后台自动登录刚导入账号 (${withPwdCount})`;
-      autoLoginBtn.classList.toggle("primary", res.rtSaved > 0 || withPwdCount > 0);
+      autoLoginBtn.classList.toggle("primary", false);
     }
     if (launchFirstBtn) {
-      launchFirstBtn.classList.toggle("primary", !(res.rtSaved > 0 || withPwdCount > 0));
+      launchFirstBtn.hidden = lastImportedAccounts.length === 0;
+      launchFirstBtn.classList.toggle("primary", false);
     }
-    byId("cards-result-box").hidden = lastImportedAccounts.length === 0 && (misN + invN) === 0;
+    if (openFloatBtn) {
+      openFloatBtn.hidden = lastImportedAccounts.length === 0;
+    }
+    byId("cards-result-box").hidden = allIds.length === 0 && (misN + invN) === 0;
     fb.textContent = (misN + invN) > 0
       ? "导入完成，但检测到部分 RT 归属异常，请在上方一键纠偏。"
-      : (res.rtSaved > 0 && withPwdCount > 0
-        ? "导入成功！这些自带 RT 的账号可直接点击上方「后台自动登录」静默登录浏览器，无需手动上号。"
-        : "导入成功！可直接点击上方按钮后台自动登录或拉起独立 Chrome 开始授权。");
+      : (allIds.length > 0
+        ? "导入完成！可点「一键勾选本次导入」直接分配代理、批量测活或后台自动登录。"
+        : "处理完成。");
     fb.classList.toggle("rt-error", (misN + invN) > 0);
     message(summaryText, { tone: (misN + invN) > 0 ? "warn" : "ok" });
   } catch (error) {
@@ -4934,6 +5031,21 @@ byId("sel-batch-auto-login")?.addEventListener("click", () => openAutoLoginDialo
 byId("sel-assign-group")?.addEventListener("click", () => openCustomGroupDialog({ mode: "assign", accountIds: [...state.selected] }));
 byId("sel-assign-family").addEventListener("click", () => openFamilyAssignDialog([...state.selected]));
 byId("sel-assign-proxy").addEventListener("click", openProxyPoolDialog);
+byId("sel-unbind-proxy")?.addEventListener("click", async () => {
+  const ids = [...state.selected];
+  if (ids.length === 0) return;
+  try {
+    const res = await invoke("proxy_pool_reclaim_apply", { accountIds: ids, fallbackMode: "system" });
+    if (res.unbound === 0) {
+      message("已勾选账号当前均未绑定独立代理。");
+      return;
+    }
+    await loadWorkspace();
+    message(`♻ 已解绑 ${res.unbound} 个账号的独立代理（平均节点负载 ${res.loadBefore.avgLoad} → ${res.loadAfter.avgLoad}）。`, { tone: "ok" });
+  } catch (err) {
+    message(String(err.message || err), true);
+  }
+});
 byId("sel-batch-settings").addEventListener("click", openSettingsDialog);
 byId("sel-batch-check").addEventListener("click", () => rtPanel.openBatch({ scope: "selected", mode: "check" }));
 byId("sel-batch-probe").addEventListener("click", () => openBatchProbeDialog("selected"));
@@ -8415,4 +8527,607 @@ byId("update-banner-dismiss")?.addEventListener("click", () => {
   if (state.latestRelease?.latestVersion) {
     try { localStorage.setItem("caw.dismissedUpdate", state.latestRelease.latestVersion); } catch { /* ignore */ }
   }
+});
+
+// ---------------------------------------------------------------- v0.12.0 Wave A：一键回收代理 / 查重导入勾选 / 批量名单筛选
+
+// === A1: 一键按条件回收 / 解绑代理 ===
+let reclaimProxyState = { candidates: [], selectedIds: new Set(), loading: false };
+
+function populateReclaimGroupOptions() {
+  const sel = byId("rp-custom-group");
+  if (!sel) return;
+  const prev = sel.value;
+  const groups = new Set();
+  for (const g of state.customGroups || []) {
+    if (String(g || "").trim()) groups.add(String(g).trim());
+  }
+  for (const acc of state.accounts || []) {
+    const g = String(acc.accountGroup || "").trim();
+    if (g) groups.add(g);
+  }
+  const opts = [node("option", "不按分组额外回收")];
+  opts[0].value = "";
+  for (const g of [...groups].sort((a, b) => a.localeCompare(b, "zh-CN"))) {
+    const opt = node("option", `分组：${g}`);
+    opt.value = g;
+    opts.push(opt);
+  }
+  const ungrp = node("option", "未分组账号");
+  ungrp.value = "__ungrouped__";
+  opts.push(ungrp);
+  sel.replaceChildren(...opts);
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+
+function getReclaimFilterArgs() {
+  const grp = byId("rp-custom-group")?.value || "";
+  return {
+    banned: Boolean(byId("rp-banned")?.checked),
+    sold: Boolean(byId("rp-sold")?.checked),
+    zeroWeekQuota: Boolean(byId("rp-zero-week")?.checked),
+    weekThreshold: Number(byId("rp-week-threshold")?.value || 0.5),
+    ignoreStaleReset: Boolean(byId("rp-ignore-stale")?.checked),
+    ineligible: Boolean(byId("rp-ineligible")?.checked),
+    qrOrFace: Boolean(byId("rp-qr-face")?.checked),
+    customGroups: grp ? [grp] : [],
+  };
+}
+
+function updateReclaimConfirmState() {
+  const checkedN = reclaimProxyState.selectedIds.size;
+  const totalN = reclaimProxyState.candidates.length;
+  const btn = byId("rp-confirm");
+  if (btn) {
+    btn.disabled = reclaimProxyState.loading || checkedN === 0;
+    btn.textContent = checkedN > 0 ? `确认回收 ${checkedN} 个代理槽位` : "确认回收代理";
+  }
+  const sum = byId("rp-preview-summary");
+  if (sum && !reclaimProxyState.loading) {
+    sum.textContent = totalN > 0
+      ? `命中 ${totalN} 个已绑代理账号 · 已勾选 ${checkedN} 个待解绑`
+      : "当前条件下没有需要解绑代理的账号";
+  }
+}
+
+function renderReclaimCandidatesList() {
+  const listEl = byId("rp-list");
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (reclaimProxyState.candidates.length === 0) {
+    listEl.append(node("div", "当前筛选条件下没有可回收的代理绑定。", "rp-empty"));
+    updateReclaimConfirmState();
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const item of reclaimProxyState.candidates) {
+    const row = node("div", "", "rp-row");
+    const left = node("label", "", "rp-row-left");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = reclaimProxyState.selectedIds.has(item.id);
+    cb.addEventListener("change", () => {
+      if (cb.checked) reclaimProxyState.selectedIds.add(item.id);
+      else reclaimProxyState.selectedIds.delete(item.id);
+      updateReclaimConfirmState();
+    });
+    const emailEl = node("span", item.email, "rp-row-email");
+    emailEl.title = item.email;
+    left.append(cb, emailEl);
+    if (item.proxyLabel) {
+      const pEl = node("span", item.proxyLabel, "rp-row-proxy");
+      pEl.title = item.proxyLabel;
+      left.append(pEl);
+    }
+    const tagsWrap = node("div", "", "rp-row-tags");
+    for (const r of item.reasons || []) {
+      const tone = r === "已封号" ? "warning" : "neutral";
+      tagsWrap.append(pill(r, tone));
+    }
+    row.append(left, tagsWrap);
+    frag.append(row);
+  }
+  listEl.append(frag);
+  updateReclaimConfirmState();
+}
+
+async function refreshReclaimProxyPreview() {
+  const fb = byId("rp-feedback");
+  reclaimProxyState.loading = true;
+  if (byId("rp-preview-summary")) byId("rp-preview-summary").textContent = "正在扫描已绑代理与最新周额度…";
+  updateReclaimConfirmState();
+  try {
+    const res = await invoke("proxy_pool_reclaim_preview", getReclaimFilterArgs());
+    reclaimProxyState.candidates = res.candidates || [];
+    reclaimProxyState.selectedIds = new Set(reclaimProxyState.candidates.map((c) => c.id));
+
+    const setCnt = (id, val) => {
+      const el = byId(id);
+      if (!el) return;
+      el.textContent = String(val || 0);
+      el.classList.toggle("has-hits", (val || 0) > 0);
+    };
+    setCnt("rp-cnt-banned", res.counts?.banned);
+    setCnt("rp-cnt-sold", res.counts?.sold);
+    setCnt("rp-cnt-zero-week", res.counts?.zeroWeekQuota);
+    setCnt("rp-cnt-ineligible", res.counts?.ineligible);
+    setCnt("rp-cnt-qr-face", res.counts?.qrOrFace);
+
+    const lb = res.loadBefore;
+    if (fb && lb) {
+      fb.classList.remove("rt-error");
+      fb.textContent = `当前已绑 ${lb.boundTotal} 个号 · ${lb.totalProxies} 节点平均负载 ${lb.avgLoad}（≥5 号高载节点 ${lb.high} 个）`;
+    }
+  } catch (err) {
+    reclaimProxyState.candidates = [];
+    reclaimProxyState.selectedIds = new Set();
+    if (fb) {
+      fb.classList.add("rt-error");
+      fb.textContent = String(err.message || err);
+    }
+  } finally {
+    reclaimProxyState.loading = false;
+    renderReclaimCandidatesList();
+  }
+}
+
+function openReclaimProxyDialog() {
+  if (!reclaimProxyDialog) return;
+  closeAllDropdowns();
+  populateReclaimGroupOptions();
+  if (byId("rp-banned")) byId("rp-banned").checked = true;
+  if (byId("rp-sold")) byId("rp-sold").checked = true;
+  if (byId("rp-zero-week")) byId("rp-zero-week").checked = true;
+  if (byId("rp-ineligible")) byId("rp-ineligible").checked = false;
+  if (byId("rp-qr-face")) byId("rp-qr-face").checked = false;
+  if (byId("rp-custom-group")) byId("rp-custom-group").value = "";
+  if (byId("rp-week-threshold")) byId("rp-week-threshold").value = "0.5";
+  if (byId("rp-ignore-stale")) byId("rp-ignore-stale").checked = true;
+  if (byId("rp-fallback-mode")) byId("rp-fallback-mode").value = "system";
+  if (!reclaimProxyDialog.open) reclaimProxyDialog.showModal();
+  refreshReclaimProxyPreview();
+}
+
+byId("pool-reclaim-open")?.addEventListener("click", openReclaimProxyDialog);
+byId("batch-reclaim-proxy-btn")?.addEventListener("click", openReclaimProxyDialog);
+byId("rp-close")?.addEventListener("click", () => reclaimProxyDialog?.close());
+byId("rp-cancel")?.addEventListener("click", () => reclaimProxyDialog?.close());
+for (const cid of ["rp-banned", "rp-sold", "rp-zero-week", "rp-ineligible", "rp-qr-face", "rp-custom-group", "rp-week-threshold", "rp-ignore-stale"]) {
+  byId(cid)?.addEventListener("change", refreshReclaimProxyPreview);
+}
+byId("rp-select-all")?.addEventListener("click", () => {
+  reclaimProxyState.selectedIds = new Set(reclaimProxyState.candidates.map((c) => c.id));
+  renderReclaimCandidatesList();
+});
+byId("rp-select-none")?.addEventListener("click", () => {
+  reclaimProxyState.selectedIds.clear();
+  renderReclaimCandidatesList();
+});
+byId("rp-confirm")?.addEventListener("click", async () => {
+  const ids = [...reclaimProxyState.selectedIds];
+  if (ids.length === 0) return;
+  const btn = byId("rp-confirm");
+  const fb = byId("rp-feedback");
+  btn.disabled = true;
+  if (fb) { fb.classList.remove("rt-error"); fb.textContent = `正在解绑 ${ids.length} 个账号代理…`; }
+  try {
+    const res = await invoke("proxy_pool_reclaim_apply", {
+      accountIds: ids,
+      fallbackMode: byId("rp-fallback-mode")?.value || "system",
+    });
+    reclaimProxyDialog.close();
+    await loadWorkspace();
+    if (proxyPoolDialog?.open) renderProxyPoolList();
+    const note = `♻ 已回收 ${res.unbound} 个代理槽位（涉及 ${res.proxiesTouched} 个节点，平均负载 ${res.loadBefore.avgLoad} → ${res.loadAfter.avgLoad}，空闲节点 ${res.loadAfter.idle} 个）。`;
+    message(note, { tone: "ok" });
+  } catch (err) {
+    if (fb) { fb.classList.add("rt-error"); fb.textContent = String(err.message || err); }
+    btn.disabled = false;
+  }
+});
+
+// === A2: 导入查重明细折叠 + 文件拖拽 + 一键勾选/筛选本次导入 ===
+byId("cards-dedup-toggle")?.addEventListener("click", () => {
+  const box = byId("cards-dedup-box");
+  if (!box) return;
+  box.hidden = !box.hidden;
+  const cnt = lastCardsPreview?.duplicateCount || 0;
+  byId("cards-dedup-toggle").textContent = box.hidden ? `查看重复 (${cnt})` : `收起重复 (${cnt})`;
+});
+
+(() => {
+  const pasteEl = byId("cards-paste");
+  if (!pasteEl) return;
+  pasteEl.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    pasteEl.classList.add("is-drag-over");
+  });
+  pasteEl.addEventListener("dragleave", () => pasteEl.classList.remove("is-drag-over"));
+  pasteEl.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    pasteEl.classList.remove("is-drag-over");
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error("文件超过 10 MB，请拆分后导入。");
+      const contents = decodeCsv(await file.arrayBuffer());
+      pasteEl.value = contents;
+      updateCardsPreview();
+      byId("import-feedback").textContent = `已拖入文件 ${file.name}，已自动触发库内查重，确认无误后点击「开始导入」。`;
+      byId("import-feedback").classList.remove("rt-error");
+    } catch (err) {
+      byId("import-feedback").textContent = String(err.message || err);
+      byId("import-feedback").classList.add("rt-error");
+    }
+  });
+})();
+
+function selectImportedIdsAndFocus(ids, labelText) {
+  const validSet = new Set(state.accounts.map((a) => a.id));
+  const cleanIds = (ids || []).filter((id) => validSet.has(id));
+  if (cleanIds.length === 0) {
+    message("未找到可勾选的账号。", true);
+    return;
+  }
+  importDialog.close();
+  clearFilters();
+  state.selected = new Set(cleanIds);
+  render();
+  document.querySelector(".sheet")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  message(`☑ 已勾选${labelText}（${cleanIds.length} 个账号），可直接点上方批量条分配代理、测 RT 或后台登录。`, { tone: "ok" });
+}
+
+byId("cards-select-imported")?.addEventListener("click", () => {
+  const ids = lastImportSummary?.allMatchedIds?.length
+    ? lastImportSummary.allMatchedIds
+    : lastImportedAccounts.map((a) => a.id);
+  selectImportedIdsAndFocus(ids, "本次导入账号");
+});
+
+byId("cards-select-created")?.addEventListener("click", () => {
+  selectImportedIdsAndFocus(lastImportSummary?.createdIds || [], "本次全新导入账号");
+});
+
+byId("cards-filter-imported")?.addEventListener("click", () => {
+  const ids = lastImportSummary?.allMatchedIds?.length
+    ? lastImportSummary.allMatchedIds
+    : lastImportedAccounts.map((a) => a.id);
+  if (ids.length === 0) return;
+  importDialog.close();
+  clearFilters();
+  state.listFilter = {
+    label: `📦 本次导入批次：共 ${ids.length} 个账号`,
+    ids: new Set(ids),
+    totalInput: ids.length,
+    unmatchedEmails: [],
+    rawText: "",
+    sourceMode: "import",
+  };
+  render();
+  message(`🔍 已切换到本次导入批次视图（${ids.length} 个账号）。`, { tone: "ok" });
+});
+
+// === A3: 批量名单 / 表格筛选与一键勾选已有账号 ===
+let listFilterModalState = {
+  tab: "matched",
+  totalExtracted: 0,
+  matchedIds: [],
+  matchedAccounts: [],
+  unmatchedEmails: [],
+  sourceName: "",
+  timer: null,
+};
+
+function renderListFilterBanner() {
+  const banner = byId("list-filter-banner");
+  const triggerBtn = byId("batch-list-filter-btn");
+  const triggerBadge = byId("batch-list-filter-badge");
+  const lf = state.listFilter;
+  if (triggerBtn) triggerBtn.classList.toggle("is-active", Boolean(lf));
+  if (triggerBadge) {
+    triggerBadge.hidden = !lf;
+    if (lf) triggerBadge.textContent = String(lf.ids?.size || 0);
+  }
+  if (!banner) return;
+  if (!lf) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  const txtEl = byId("list-filter-banner-text");
+  if (txtEl) txtEl.textContent = lf.label || `📋 批量名单筛选中：命中 ${lf.ids.size} 个账号`;
+  const selBtn = byId("lf-banner-select");
+  if (selBtn) selBtn.textContent = `☑ 全选命中 (${lf.ids.size})`;
+  const copyUnBtn = byId("lf-banner-copy-unmatched");
+  if (copyUnBtn) {
+    const unN = lf.unmatchedEmails?.length || 0;
+    copyUnBtn.hidden = unN === 0;
+    copyUnBtn.textContent = `📋 复制未命中 (${unN})`;
+  }
+  const editBtn = byId("lf-banner-edit");
+  if (editBtn) editBtn.hidden = lf.sourceMode === "import";
+}
+
+function renderListFilterPreview() {
+  const st = listFilterModalState;
+  const sumBar = byId("lf-summary-bar");
+  const listEl = byId("lf-preview-list");
+  const hasInput = st.totalExtracted > 0;
+  if (sumBar) sumBar.hidden = !hasInput;
+  if (listEl) listEl.hidden = !hasInput;
+
+  if (byId("lf-pill-total")) byId("lf-pill-total").textContent = `提取 ${st.totalExtracted}`;
+  if (byId("lf-pill-matched")) byId("lf-pill-matched").textContent = `工作台命中 ${st.matchedIds.length}`;
+  if (byId("lf-pill-unmatched")) byId("lf-pill-unmatched").textContent = `未入库 ${st.unmatchedEmails.length}`;
+
+  if (byId("lf-tab-matched")) {
+    byId("lf-tab-matched").textContent = `已命中 (${st.matchedIds.length})`;
+    byId("lf-tab-matched").classList.toggle("is-active", st.tab === "matched");
+  }
+  if (byId("lf-tab-unmatched")) {
+    byId("lf-tab-unmatched").textContent = `未入库 (${st.unmatchedEmails.length})`;
+    byId("lf-tab-unmatched").classList.toggle("is-active", st.tab === "unmatched");
+  }
+  if (byId("lf-copy-unmatched")) byId("lf-copy-unmatched").hidden = st.unmatchedEmails.length === 0;
+  if (byId("lf-import-unmatched")) byId("lf-import-unmatched").hidden = st.unmatchedEmails.length === 0;
+
+  const canAct = st.matchedIds.length > 0;
+  for (const id of ["lf-only-filter", "lf-only-select", "lf-filter-and-select"]) {
+    const b = byId(id);
+    if (b) b.disabled = !canAct;
+  }
+  if (byId("lf-filter-and-select")) {
+    byId("lf-filter-and-select").textContent = canAct
+      ? `🔍 筛选并全选命中 (${st.matchedIds.length})`
+      : "🔍 筛选并全选命中";
+  }
+
+  if (!listEl || !hasInput) return;
+  listEl.replaceChildren();
+  const frag = document.createDocumentFragment();
+  if (st.tab === "matched") {
+    if (st.matchedAccounts.length === 0) {
+      listEl.append(node("div", "提取到的邮箱均未在当前工作台中找到。", "rp-empty"));
+      return;
+    }
+    for (const acc of st.matchedAccounts.slice(0, 300)) {
+      const row = node("div", "", "rp-row");
+      const left = node("div", "", "rp-row-left");
+      left.append(node("span", acc.email, "rp-row-email"));
+      if (acc.proxyLabel) {
+        const p = node("span", acc.proxyLabel, "rp-row-proxy");
+        p.title = acc.proxyLabel;
+        left.append(p);
+      }
+      const tags = node("div", "", "rp-row-tags");
+      if (acc.accountGroup) tags.append(pill(acc.accountGroup, "neutral"));
+      if (acc.antigravityState && antigravity[acc.antigravityState]) {
+        const [lbl, tone] = antigravity[acc.antigravityState];
+        tags.append(pill(lbl, tone));
+      }
+      row.append(left, tags);
+      frag.append(row);
+    }
+    if (st.matchedAccounts.length > 300) {
+      frag.append(node("div", `… 仅预览前 300 条，应用后将作用于全部 ${st.matchedAccounts.length} 个命中账号`, "rp-empty"));
+    }
+  } else {
+    if (st.unmatchedEmails.length === 0) {
+      listEl.append(node("div", "🎉 名单中的全部邮箱均已在工作台命中！", "rp-empty"));
+      return;
+    }
+    for (const email of st.unmatchedEmails.slice(0, 300)) {
+      const row = node("div", "", "rp-row");
+      row.append(node("span", email, "rp-row-email"), pill("未入库", "warning"));
+      frag.append(row);
+    }
+    if (st.unmatchedEmails.length > 300) {
+      frag.append(node("div", `… 共 ${st.unmatchedEmails.length} 条未入库邮箱`, "rp-empty"));
+    }
+  }
+  listEl.append(frag);
+}
+
+function applyListMatchResult(res, sourceName = "") {
+  listFilterModalState.totalExtracted = res?.totalExtracted || 0;
+  listFilterModalState.matchedIds = res?.matchedIds || [];
+  listFilterModalState.matchedAccounts = res?.matchedAccounts || [];
+  listFilterModalState.unmatchedEmails = res?.unmatchedEmails || [];
+  listFilterModalState.sourceName = sourceName;
+  if (listFilterModalState.matchedIds.length === 0 && listFilterModalState.unmatchedEmails.length > 0) {
+    listFilterModalState.tab = "unmatched";
+  } else {
+    listFilterModalState.tab = "matched";
+  }
+  const fb = byId("lf-feedback");
+  if (fb) {
+    fb.classList.remove("rt-error");
+    fb.textContent = listFilterModalState.totalExtracted > 0
+      ? `已提取 ${listFilterModalState.totalExtracted} 个唯一邮箱，工作台命中 ${listFilterModalState.matchedIds.length} 个`
+      : "";
+  }
+  renderListFilterPreview();
+}
+
+async function runListFilterMatchFromInput() {
+  const text = byId("lf-input")?.value || "";
+  if (!text.trim()) {
+    applyListMatchResult({ totalExtracted: 0, matchedIds: [], matchedAccounts: [], unmatchedEmails: [] }, "");
+    return;
+  }
+  try {
+    const res = await invoke("match_account_list", { text });
+    applyListMatchResult(res, listFilterModalState.sourceName);
+  } catch (err) {
+    const fb = byId("lf-feedback");
+    if (fb) { fb.classList.add("rt-error"); fb.textContent = String(err.message || err); }
+  }
+}
+
+function openListFilterDialog(initialText = null) {
+  if (!listFilterDialog) return;
+  const inputEl = byId("lf-input");
+  const hintEl = byId("lf-source-hint");
+  if (initialText != null) {
+    if (inputEl) inputEl.value = initialText;
+    if (hintEl) hintEl.textContent = "已从剪贴板自动识别多邮箱名单，实时对照工作台：";
+    listFilterModalState.sourceName = "";
+  } else if (state.listFilter?.sourceMode === "list" && state.listFilter.rawText && inputEl && !inputEl.value.trim()) {
+    inputEl.value = state.listFilter.rawText;
+  }
+  if (!listFilterDialog.open) listFilterDialog.showModal();
+  inputEl?.focus();
+  if (inputEl?.value.trim()) runListFilterMatchFromInput();
+  else renderListFilterPreview();
+}
+
+function commitListFilterAction({ doFilter, doSelect }) {
+  const st = listFilterModalState;
+  if (st.matchedIds.length === 0) return;
+  const append = Boolean(byId("lf-append-selection")?.checked);
+  if (doFilter) {
+    // 清除可能遮挡命中账号的旧视图、搜索词与筛选下拉框
+    clearFilters();
+    const src = st.sourceName ? `（${st.sourceName}）` : "";
+    state.listFilter = {
+      label: `📋 批量名单筛选中${src}：命中 ${st.matchedIds.length} / ${st.totalExtracted} 个账号`,
+      ids: new Set(st.matchedIds),
+      totalInput: st.totalExtracted,
+      unmatchedEmails: [...st.unmatchedEmails],
+      rawText: byId("lf-input")?.value || "",
+      sourceMode: "list",
+    };
+  }
+  if (doSelect) {
+    if (append) {
+      for (const id of st.matchedIds) state.selected.add(id);
+    } else {
+      state.selected = new Set(st.matchedIds);
+    }
+  }
+  listFilterDialog.close();
+  render();
+  const actMsg = doFilter && doSelect
+    ? `🔍 已筛选并全选 ${st.matchedIds.length} 个命中账号`
+    : (doFilter ? `🔍 已筛选显示 ${st.matchedIds.length} 个命中账号` : `☑ 已勾选 ${st.matchedIds.length} 个命中账号`);
+  const unMsg = st.unmatchedEmails.length > 0 ? `（另有 ${st.unmatchedEmails.length} 个未入库）` : "";
+  message(`${actMsg}${unMsg}。`, { tone: "ok" });
+}
+
+byId("batch-list-filter-btn")?.addEventListener("click", () => openListFilterDialog());
+byId("lf-close")?.addEventListener("click", () => listFilterDialog?.close());
+byId("lf-cancel")?.addEventListener("click", () => listFilterDialog?.close());
+byId("lf-clear-input")?.addEventListener("click", () => {
+  if (byId("lf-input")) byId("lf-input").value = "";
+  if (byId("lf-source-hint")) byId("lf-source-hint").textContent = "粘贴邮箱名单或拖入 Excel / CSV / TXT 文件";
+  listFilterModalState.sourceName = "";
+  applyListMatchResult({ totalExtracted: 0, matchedIds: [], matchedAccounts: [], unmatchedEmails: [] }, "");
+  byId("lf-input")?.focus();
+});
+byId("lf-input")?.addEventListener("input", () => {
+  if (listFilterModalState.timer) clearTimeout(listFilterModalState.timer);
+  listFilterModalState.timer = setTimeout(runListFilterMatchFromInput, 180);
+});
+byId("lf-tab-matched")?.addEventListener("click", () => {
+  listFilterModalState.tab = "matched";
+  renderListFilterPreview();
+});
+byId("lf-tab-unmatched")?.addEventListener("click", () => {
+  listFilterModalState.tab = "unmatched";
+  renderListFilterPreview();
+});
+byId("lf-copy-unmatched")?.addEventListener("click", () => {
+  if (listFilterModalState.unmatchedEmails.length === 0) return;
+  copyText(listFilterModalState.unmatchedEmails.join("\n"), `${listFilterModalState.unmatchedEmails.length} 个未入库邮箱`);
+});
+byId("lf-import-unmatched")?.addEventListener("click", () => {
+  if (listFilterModalState.unmatchedEmails.length === 0) return;
+  const text = listFilterModalState.unmatchedEmails.join("\n");
+  listFilterDialog.close();
+  openImportDialog("cards");
+  byId("cards-paste").value = text;
+  updateCardsPreview();
+});
+byId("lf-only-filter")?.addEventListener("click", () => commitListFilterAction({ doFilter: true, doSelect: false }));
+byId("lf-only-select")?.addEventListener("click", () => commitListFilterAction({ doFilter: false, doSelect: true }));
+byId("lf-filter-and-select")?.addEventListener("click", () => commitListFilterAction({ doFilter: true, doSelect: true }));
+
+byId("lf-pick-file")?.addEventListener("click", async () => {
+  const fb = byId("lf-feedback");
+  try {
+    const res = await invoke("extract_emails_from_file", {});
+    if (res?.canceled) return;
+    if (byId("lf-input")) byId("lf-input").value = (res.emails || []).join("\n");
+    if (byId("lf-source-hint")) byId("lf-source-hint").textContent = `已解析文件：${res.fileName}（提取 ${res.totalExtracted} 个邮箱）`;
+    applyListMatchResult(res, res.fileName || "");
+  } catch (err) {
+    if (fb) { fb.classList.add("rt-error"); fb.textContent = String(err.message || err); }
+  }
+});
+
+// 拖入 .xlsx / .csv / .txt / .json 到批量名单筛选框
+(() => {
+  const box = byId("lf-input");
+  if (!box) return;
+  box.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    box.classList.add("is-drag-over");
+  });
+  box.addEventListener("dragleave", () => box.classList.remove("is-drag-over"));
+  box.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    box.classList.remove("is-drag-over");
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    const fb = byId("lf-feedback");
+    try {
+      if (file.size > 20 * 1024 * 1024) throw new Error("文件超过 20 MB，请拆分后再筛选。");
+      const arrBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrBuf);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const base64 = btoa(binary);
+      const res = await invoke("extract_emails_from_file", { base64, fileName: file.name });
+      box.value = (res.emails || []).join("\n");
+      if (byId("lf-source-hint")) byId("lf-source-hint").textContent = `已拖入文件：${file.name}（提取 ${res.totalExtracted} 个邮箱）`;
+      applyListMatchResult(res, file.name);
+    } catch (err) {
+      if (fb) { fb.classList.add("rt-error"); fb.textContent = String(err.message || err); }
+    }
+  });
+})();
+
+// 顶部普通搜索框智能识别：粘贴 ≥2 个邮箱或多行含邮箱文本时，自动唤起批量名单筛选
+byId("search")?.addEventListener("paste", (event) => {
+  const pasted = event.clipboardData?.getData("text/plain") || "";
+  if (!pasted) return;
+  const emailMatches = pasted.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [];
+  const hasMultiple = emailMatches.length >= 2 || (emailMatches.length >= 1 && /\r|\n/.test(pasted.trim()));
+  if (hasMultiple) {
+    event.preventDefault();
+    openListFilterDialog(pasted);
+  }
+});
+
+// 顶部名单筛选状态条快捷动作
+byId("lf-banner-select")?.addEventListener("click", () => {
+  if (!state.listFilter?.ids?.size) return;
+  const visibleIds = filteredAccounts().map((a) => a.id);
+  state.selected = new Set(visibleIds);
+  render();
+  message(`☑ 已全选当前名单中显示的 ${visibleIds.length} 个账号。`, { tone: "ok" });
+});
+byId("lf-banner-copy-unmatched")?.addEventListener("click", () => {
+  const list = state.listFilter?.unmatchedEmails || [];
+  if (list.length === 0) return;
+  copyText(list.join("\n"), `${list.length} 个未入库邮箱`);
+});
+byId("lf-banner-edit")?.addEventListener("click", () => openListFilterDialog());
+byId("lf-banner-clear")?.addEventListener("click", () => {
+  state.listFilter = null;
+  render();
+  message("已退出批量名单筛选。");
 });

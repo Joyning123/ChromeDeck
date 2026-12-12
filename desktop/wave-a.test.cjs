@@ -1,0 +1,231 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const zlib = require("node:zlib");
+
+const waveA = require("./wave-a.cjs");
+const { buildZip } = require("./zip.cjs");
+
+/**
+ * 构造一个标准 Deflate 压缩的迷你 ZIP/XLSX 二进制，用于验证零依赖 XLSX 解析器
+ */
+function buildDeflateZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const { name, content } of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8");
+    const compBuf = zlib.deflateRawSync(rawBuf);
+    const crc = zlib.crc32 ? zlib.crc32(rawBuf) >>> 0 : 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0, 6);
+    lfh.writeUInt16LE(8, 8); // Deflate
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(compBuf.length, 18);
+    lfh.writeUInt32LE(rawBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+    localParts.push(lfh, nameBuf, compBuf);
+
+    const cdfh = Buffer.alloc(46);
+    cdfh.writeUInt32LE(0x02014b50, 0);
+    cdfh.writeUInt16LE(20, 4);
+    cdfh.writeUInt16LE(20, 6);
+    cdfh.writeUInt16LE(0, 8);
+    cdfh.writeUInt16LE(8, 10); // Deflate
+    cdfh.writeUInt32LE(crc, 16);
+    cdfh.writeUInt32LE(compBuf.length, 20);
+    cdfh.writeUInt32LE(rawBuf.length, 24);
+    cdfh.writeUInt16LE(nameBuf.length, 28);
+    cdfh.writeUInt16LE(0, 30);
+    cdfh.writeUInt16LE(0, 32);
+    cdfh.writeUInt32LE(offset, 42);
+    centralParts.push(cdfh, nameBuf);
+
+    offset += lfh.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+test("evaluateProxyReclaim: 按封号/已出售/无周额度精准命中，排除未测额度与过时重置记录", () => {
+  const nowMs = Date.parse("2026-12-12T06:00:00Z");
+  const accounts = [
+    { id: "a1", email: "banned@gmail.com", networkMode: "proxy", proxyId: "p1", proxyLabel: "US-1", antigravityState: "restricted", accountGroup: "A", tags: [] },
+    { id: "a2", email: "sold@gmail.com", networkMode: "proxy", proxyId: "p1", proxyLabel: "US-1", antigravityState: "available", accountGroup: "已出售", tags: [] },
+    { id: "a3", email: "zero@gmail.com", networkMode: "proxy", proxyId: "p2", proxyLabel: "US-2", antigravityState: "available", accountGroup: "A", tags: [] },
+    { id: "a4", email: "zero-round@gmail.com", networkMode: "proxy", proxyId: "p2", proxyLabel: "US-2", antigravityState: "available", accountGroup: "A", tags: [] },
+    { id: "a5", email: "point8@gmail.com", networkMode: "proxy", proxyId: "p2", proxyLabel: "US-2", antigravityState: "available", accountGroup: "A", tags: [] },
+    { id: "a6", email: "stale-zero@gmail.com", networkMode: "proxy", proxyId: "p2", proxyLabel: "US-2", antigravityState: "available", accountGroup: "A", tags: [] },
+    { id: "a7", email: "no-quota-yet@gmail.com", networkMode: "proxy", proxyId: "p2", proxyLabel: "US-2", antigravityState: "unknown", accountGroup: "A", tags: [] },
+    { id: "a8", email: "unbound-banned@gmail.com", networkMode: "system", proxyId: "", proxyLabel: "", antigravityState: "restricted", accountGroup: "A", tags: [] },
+    { id: "a9", email: "overlap@gmail.com", networkMode: "proxy", proxyId: "p1", proxyLabel: "US-1", antigravityState: "restricted", accountGroup: "已出售", tags: ["人脸"] },
+    { id: "a10", email: "ineligible@gmail.com", networkMode: "proxy", proxyId: "p1", proxyLabel: "US-1", antigravityState: "ineligible", accountGroup: "", tags: ["无法降级"] },
+  ];
+  const usageAccounts = {
+    a3: { quotas: [{ group: "Gemini Models", weekPercent: 0, weekReset: "2026-12-16T00:00:00Z" }] },
+    a4: { quotas: [{ group: "Gemini Models", weekPercent: 0.3, weekReset: "2026-12-16T00:00:00Z" }] },
+    a5: { quotas: [{ group: "Gemini Models", weekPercent: 0.8, weekReset: "2026-12-16T00:00:00Z" }] },
+    a6: { quotas: [{ group: "Gemini Models", weekPercent: 0, weekReset: "2026-12-12T02:00:00Z" }] }, // 已过重置时间
+    a9: { quotas: [{ group: "Gemini Models", weekPercent: 0, weekReset: "2026-12-15T00:00:00Z" }] },
+  };
+
+  // 默认条件：封号 + 已出售 + 无周额度 (<0.5%) + 跳过陈旧快照
+  const res = waveA.evaluateProxyReclaim(accounts, usageAccounts, {
+    banned: true,
+    sold: true,
+    zeroWeekQuota: true,
+    weekThreshold: 0.5,
+    ignoreStaleReset: true,
+    nowMs,
+  });
+
+  const ids = res.candidates.map((c) => c.id);
+  assert.deepEqual(ids, ["a1", "a2", "a3", "a4", "a9"]);
+  assert.equal(res.counts.totalBound, 9);
+  assert.equal(res.counts.banned, 2);
+  assert.equal(res.counts.sold, 2);
+  assert.equal(res.counts.zeroWeekQuota, 3);
+  assert.equal(res.counts.ineligible, 1);
+  assert.equal(res.counts.qrOrFace, 2);
+
+  // 多条件重叠只出现 1 条，但 reasons 完整合并
+  const overlapItem = res.candidates.find((c) => c.id === "a9");
+  assert.ok(overlapItem.reasons.includes("已封号"));
+  assert.ok(overlapItem.reasons.includes("已出售"));
+  assert.ok(overlapItem.reasons.some((r) => r.includes("Gemini")));
+
+  // 放宽阈值到 < 1% 且不跳过陈旧记录时，应纳入 a5 与 a6
+  const resLoose = waveA.evaluateProxyReclaim(accounts, usageAccounts, {
+    zeroWeekQuota: true,
+    weekThreshold: 1,
+    ignoreStaleReset: false,
+    nowMs,
+  });
+  assert.deepEqual(resLoose.candidates.map((c) => c.id), ["a3", "a4", "a5", "a6", "a9"]);
+
+  // 仅按资格不符 + 未分组筛选
+  const resCustom = waveA.evaluateProxyReclaim(accounts, usageAccounts, {
+    ineligible: true,
+    customGroups: ["__ungrouped__"],
+    nowMs,
+  });
+  assert.deepEqual(resCustom.candidates.map((c) => c.id), ["a10"]);
+  assert.ok(resCustom.candidates[0].reasons.includes("资格不符"));
+  assert.ok(resCustom.candidates[0].reasons.includes("未分组"));
+});
+
+test("summarizeProxyPoolLoad: 统计空闲/低载/高载节点与平均负载", () => {
+  const pool = [{ id: "p1" }, { id: "p2" }, { id: "p3" }];
+  const accs = [
+    { networkMode: "proxy", proxyId: "p1" },
+    { networkMode: "proxy", proxyId: "p1" },
+    { networkMode: "proxy", proxyId: "p1" },
+    { networkMode: "proxy", proxyId: "p1" },
+    { networkMode: "proxy", proxyId: "p1" },
+    { networkMode: "proxy", proxyId: "p2" },
+    { networkMode: "system", proxyId: "" },
+  ];
+  const stat = waveA.summarizeProxyPoolLoad(accs, pool);
+  assert.deepEqual(stat, {
+    totalProxies: 3,
+    boundTotal: 6,
+    idle: 1,
+    low: 1,
+    mid: 0,
+    high: 1,
+    maxLoad: 5,
+    avgLoad: 2,
+  });
+});
+
+test("analyzeBatchCardsDedup: 支持文本内部重复合并与 Gmail 点号规范化查重", () => {
+  const existing = [
+    { id: "id-1", email: "alice.smith@gmail.com", accountGroup: "阿花", antigravityState: "available" },
+    { id: "id-2", email: "bob@gmail.com", accountGroup: "阿花2", antigravityState: "needs_verification" },
+  ];
+  const rows = [
+    { email: "alicesmith@gmail.com", password: "p1", totpSecret: "", recoveryEmail: "", refreshToken: "" },
+    { email: "alice.smith@gmail.com", password: "", totpSecret: "JBSWY3DPEHPK3PXP", recoveryEmail: "", refreshToken: "1//0eToken" },
+    { email: "fresh1@gmail.com", password: "pf1", totpSecret: "JBSWY3DPEHPK3PXP", recoveryEmail: "", refreshToken: "" },
+    { email: "bob@gmail.com", password: "pb", totpSecret: "", recoveryEmail: "", refreshToken: "" },
+  ];
+  const dedup = waveA.analyzeBatchCardsDedup(rows, existing);
+  assert.equal(dedup.totalRaw, 4);
+  assert.equal(dedup.totalUnique, 3);
+  assert.equal(dedup.internalDupCount, 1);
+  assert.equal(dedup.freshCount, 1);
+  assert.equal(dedup.duplicateCount, 2);
+
+  // 内部重复行合并后保留首行密码与次行 2FA/RT
+  const mergedAlice = dedup.uniqueRows[0];
+  assert.equal(mergedAlice.password, "p1");
+  assert.equal(mergedAlice.totpSecret, "JBSWY3DPEHPK3PXP");
+  assert.equal(mergedAlice.refreshToken, "1//0eToken");
+  assert.equal(dedup.duplicates[0].existingGroup, "阿花");
+});
+
+test("extractEmailsFromText / extractEmailsFromBuffer: 兼容文本、卡密行、Store ZIP 与 Deflate XLSX", () => {
+  const messy = `
+    编号\t邮箱\t备注
+    1\tFoo.Bar@Gmail.com----pwd123----SECRET----1//0eAAA
+    2\tfoobar@gmail.com, baz_99@outlook.com;
+    3\t"qux@example.org"
+  `;
+  const extracted = waveA.extractEmailsFromText(messy);
+  assert.deepEqual(extracted, ["foo.bar@gmail.com", "baz_99@outlook.com", "qux@example.org"]);
+
+  const sharedStringsXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <sst><si><t>sheet.user1@gmail.com</t></si><si><t>user2@gmail.com&amp;extra</t></si></sst>`;
+  const sheet1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+    <worksheet><sheetData><row><c t="inlineStr"><is><t>inline3@gmail.com</t></is></c></row></sheetData></worksheet>`;
+
+  // Deflate 压缩 XLSX
+  const deflateXlsx = buildDeflateZip([
+    { name: "xl/sharedStrings.xml", content: sharedStringsXml },
+    { name: "xl/worksheets/sheet1.xml", content: sheet1Xml },
+  ]);
+  assert.deepEqual(
+    waveA.extractEmailsFromBuffer(deflateXlsx, "accounts.xlsx"),
+    ["sheet.user1@gmail.com", "user2@gmail.com", "inline3@gmail.com"],
+  );
+
+  // Store 未压缩 XLSX（使用 buildZip）
+  const storeXlsx = buildZip([
+    { name: "xl/sharedStrings.xml", content: sharedStringsXml },
+    { name: "xl/worksheets/sheet1.xml", content: sheet1Xml },
+  ]);
+  assert.deepEqual(
+    waveA.extractEmailsFromBuffer(storeXlsx, "uncompressed.xlsx"),
+    ["sheet.user1@gmail.com", "user2@gmail.com", "inline3@gmail.com"],
+  );
+});
+
+test("matchEmailListAgainstAccounts: 精准比对命中与未入库名单", () => {
+  const existing = [
+    { id: "u1", email: "alpha.one@gmail.com", accountGroup: "阿花", antigravityState: "available", proxyLabel: "US-1" },
+    { id: "u2", email: "beta@gmail.com", accountGroup: "阿花2", antigravityState: "unknown", proxyLabel: "" },
+  ];
+  const res = waveA.matchEmailListAgainstAccounts(
+    ["alphaone@gmail.com", "ALPHA.ONE@GMAIL.COM", "beta@gmail.com", "missing@gmail.com"],
+    existing,
+  );
+  assert.equal(res.totalExtracted, 3);
+  assert.equal(res.matchedCount, 2);
+  assert.equal(res.unmatchedCount, 1);
+  assert.deepEqual(res.matchedIds, ["u1", "u2"]);
+  assert.deepEqual(res.unmatchedEmails, ["missing@gmail.com"]);
+});
