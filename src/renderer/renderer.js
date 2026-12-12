@@ -2562,7 +2562,9 @@ async function loadWorkspace() {
   state.proxyPool = data.proxyPool || [];
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.11.0";
+  state.appVersion = data.appVersion || "0.12.0-beta.1";
+  const verPill = byId("app-ver-pill");
+  if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
   state.defaultChrome = data.defaultChrome || null;
   state.antigravityEnv = data.antigravityEnv || null;
