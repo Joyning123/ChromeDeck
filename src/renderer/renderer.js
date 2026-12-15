@@ -89,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.0",
+  appVersion: "0.12.1",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -127,6 +127,9 @@ const state = {
   usage: null,
   query: "",
   listFilter: null,
+  groupSearch: "",
+  inspectedAccountId: "",
+  sidebarCollapsed: (() => { try { return localStorage.getItem("caw.sidebarCollapsed") === "1"; } catch { return false; } })(),
   page: 1,
   pageSize: (() => {
     try {
@@ -195,14 +198,14 @@ let batchBirthdayRunning = false;
 let batchBirthdayAbort = false;
 
 const THEME_CATALOG = [
-  { id: "jade", name: "青瓷翠玉", modeLabel: "浅色", isDark: false, accent: "#0d7a66", swatches: ["#f2f6f4", "#e8f1ec", "#0d7a66", "#10b981"] },
-  { id: "cobalt", name: "钴蓝工坊", modeLabel: "浅色", isDark: false, accent: "#2563eb", swatches: ["#f3f6fb", "#e9eff8", "#2563eb", "#0891b2"] },
-  { id: "amber", name: "琥珀暖纸", modeLabel: "浅色", isDark: false, accent: "#c2410c", swatches: ["#f9f5ee", "#f1e9dc", "#c2410c", "#d97706"] },
-  { id: "iris", name: "鸢尾紫霞", modeLabel: "浅色", isDark: false, accent: "#6d28d9", swatches: ["#f6f5fc", "#eceaf7", "#6d28d9", "#db2777"] },
-  { id: "rose", name: "绯樱珊瑚", modeLabel: "浅色", isDark: false, accent: "#be123c", swatches: ["#fbf6f7", "#f5eaed", "#be123c", "#ea580c"] },
-  { id: "obsidian", name: "午夜曜石", modeLabel: "深色", isDark: true, accent: "#10b981", swatches: ["#0a101d", "#121b2e", "#10b981", "#38bdf8"] },
-  { id: "aurora", name: "极光炭黑", modeLabel: "深色", isDark: true, accent: "#818cf8", swatches: ["#0f1017", "#181a27", "#818cf8", "#c084fc"] },
-  { id: "nordic", name: "极夜松青", modeLabel: "深色", isDark: true, accent: "#2dd4bf", swatches: ["#0f171b", "#18252c", "#2dd4bf", "#fbbf24"] },
+  { id: "cobalt", name: "Gemini 瓷白", modeLabel: "浅色", isDark: false, accent: "#0b57d0", swatches: ["#ffffff", "#f0f4f9", "#0b57d0", "#d3e3fd"] },
+  { id: "jade", name: "青松薄荷", modeLabel: "浅色", isDark: false, accent: "#0f766e", swatches: ["#ffffff", "#eef4f0", "#0f766e", "#d5f0ea"] },
+  { id: "amber", name: "拿铁暖纸", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#fffefb", "#f3efe8", "#b45309", "#fdecd2"] },
+  { id: "iris", name: "鸢尾柔紫", modeLabel: "浅色", isDark: false, accent: "#6750a4", swatches: ["#ffffff", "#f1eff9", "#6750a4", "#eaddff"] },
+  { id: "rose", name: "浅桃绯樱", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#ffffff", "#f6eff1", "#b4234e", "#fce3eb"] },
+  { id: "obsidian", name: "Gemini 曜石", modeLabel: "深色", isDark: true, accent: "#a8c7fa", swatches: ["#131314", "#1e1f20", "#a8c7fa", "#81c995"] },
+  { id: "aurora", name: "靛蓝夜幕", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#12131a", "#1a1c26", "#a5b4fc", "#d0bcff"] },
+  { id: "nordic", name: "松青深林", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#11181a", "#172124", "#5eead4", "#7dd3fc"] },
 ];
 const THEME_BY_ID = new Map(THEME_CATALOG.map((t) => [t.id, t]));
 
@@ -1036,17 +1039,86 @@ function renderRegions() {
 }
 
 function applyClassificationModeUi() {
-  const mode = state.classificationMode === "filter" ? "filter" : "sidebar";
-  const wsEl = document.querySelector(".workspace");
-  if (wsEl) {
-    wsEl.classList.toggle("mode-sidebar", mode === "sidebar");
-    wsEl.classList.toggle("mode-filter", mode === "filter");
+  // v0.12.1 统一为「左侧精简导航 + 顶部组合筛选浮层」，无需割裂切换
+}
+
+function makeFolderSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ic nav-ic");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z");
+  svg.append(p);
+  return svg;
+}
+
+function renderActiveFilterChips() {
+  const strip = byId("active-filters-strip");
+  const badge = byId("active-filter-count");
+  const triggerBtn = byId("filter-popover-btn");
+  const chips = [];
+  const selectLabel = (id) => {
+    const el = byId(id);
+    if (!el) return "";
+    const opt = el.options[el.selectedIndex];
+    return opt ? opt.textContent.trim() : el.value;
+  };
+  const syncHasVal = (id, active) => {
+    const el = byId(id);
+    if (el) el.classList.toggle("has-val", Boolean(active));
+  };
+  syncHasVal("status-filter", state.statusFilter);
+  syncHasVal("region-filter", state.region);
+  syncHasVal("subscription-filter", state.subscriptionFilter);
+  syncHasVal("expiry-filter", state.expiry);
+  syncHasVal("payment-filter", state.paymentFilter);
+  syncHasVal("family-role-filter", state.familyRoleFilter);
+  syncHasVal("custom-group-filter", state.customGroupFilter);
+  syncHasVal("tag-filter", state.tagFilter);
+
+  if (state.statusFilter) chips.push({ text: `状态：${selectLabel("status-filter")}`, clear: () => { state.statusFilter = ""; if (byId("status-filter")) byId("status-filter").value = ""; } });
+  if (state.region) chips.push({ text: `地区：${state.region}`, clear: () => { state.region = ""; if (byId("region-filter")) byId("region-filter").value = ""; } });
+  if (state.subscriptionFilter) chips.push({ text: `订阅：${selectLabel("subscription-filter")}`, clear: () => { state.subscriptionFilter = ""; if (byId("subscription-filter")) byId("subscription-filter").value = ""; } });
+  if (state.expiry) chips.push({ text: `到期：${selectLabel("expiry-filter")}`, clear: () => { state.expiry = ""; if (byId("expiry-filter")) byId("expiry-filter").value = ""; } });
+  if (state.paymentFilter) chips.push({ text: `付款：${selectLabel("payment-filter")}`, clear: () => { state.paymentFilter = ""; if (byId("payment-filter")) byId("payment-filter").value = ""; } });
+  if (state.familyRoleFilter) chips.push({ text: `家庭：${selectLabel("family-role-filter")}`, clear: () => { state.familyRoleFilter = ""; if (byId("family-role-filter")) byId("family-role-filter").value = ""; } });
+  if (state.customGroupFilter) chips.push({ text: `分组：${selectLabel("custom-group-filter")}`, clear: () => { state.customGroupFilter = ""; if (byId("custom-group-filter")) byId("custom-group-filter").value = ""; } });
+  if (state.tagFilter) chips.push({ text: `标签：${selectLabel("tag-filter")}`, clear: () => { state.tagFilter = ""; if (byId("tag-filter")) byId("tag-filter").value = ""; } });
+  if (state.notesOnly) chips.push({ text: "仅有备注", clear: () => { state.notesOnly = false; if (byId("notes-only-filter")) byId("notes-only-filter").checked = false; } });
+
+  if (badge) {
+    badge.hidden = chips.length === 0;
+    badge.textContent = String(chips.length);
   }
-  for (const btn of document.querySelectorAll(".mode-switch-btn")) {
-    const active = btn.dataset.clsMode === mode;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
+  if (triggerBtn) triggerBtn.classList.toggle("is-active", chips.length > 0);
+  if (!strip) return;
+  strip.hidden = chips.length === 0;
+  strip.replaceChildren();
+  if (chips.length === 0) return;
+
+  for (const ch of chips) {
+    const el = node("span", "", "af-chip");
+    const txt = node("span", ch.text);
+    const xBtn = button("×", "af-chip-x", () => {
+      ch.clear();
+      state.page = 1;
+      render();
+    });
+    xBtn.setAttribute("aria-label", "移除筛选 " + ch.text);
+    el.append(txt, xBtn);
+    strip.append(el);
   }
+  const clearAllBtn = button("清除全部", "text-button", () => clearFilters());
+  strip.append(clearAllBtn);
 }
 
 function setClassificationMode(mode, persist = true) {
@@ -1218,7 +1290,7 @@ function renderNavigation() {
   const cleanBannedBtn = byId("clean-banned-button");
   if (cleanBannedBtn) {
     cleanBannedBtn.hidden = bannedCount === 0;
-    cleanBannedBtn.textContent = `清理封号 (${bannedCount})`;
+    cleanBannedBtn.textContent = `封号 ${bannedCount}`;
   }
   for (const item of document.querySelectorAll(".nav-item")) {
     const selected = item.dataset.view === state.view;
@@ -1227,122 +1299,119 @@ function renderNavigation() {
     else item.removeAttribute("aria-current");
   }
 
-  // KPI 顶部概览卡
+  // 顶栏内联极简指标摘要
   const unauthCount = Math.max(0, totalCount - rtCount);
   const agOkCount = verifiedCount;
   const okPct = totalCount > 0 ? Math.round((agOkCount / totalCount) * 100) : 0;
 
-  byId("kpi-total").textContent = totalCount;
+  if (byId("kpi-total")) byId("kpi-total").textContent = String(totalCount);
   const totalChip = byId("kpi-total-chip");
   if (totalChip) {
     const tierParts = [];
     if (ultraCount > 0) tierParts.push(`Ultra ${ultraCount}`);
     if (proCount > 0) tierParts.push(`Pro ${proCount}`);
-    totalChip.textContent = tierParts.join(" · ");
+    totalChip.textContent = tierParts.length ? `(${tierParts.join(" · ")})` : "";
   }
-  byId("kpi-total-sub").textContent = `2FA 密钥 ${totpCount} · 独立代理 ${proxyCount}` + (state.customGroups.length > 0 ? ` · ${state.customGroups.length} 个分组` : "");
-
-  byId("kpi-rt").textContent = rtCount;
+  if (byId("kpi-rt")) byId("kpi-rt").textContent = String(rtCount);
   const rtChip = byId("kpi-rt-chip");
-  if (rtChip) rtChip.textContent = totalCount > 0 ? `${okPct}% 可用` : "";
-  const rtBar = byId("kpi-rt-bar");
-  if (rtBar) rtBar.style.width = `${okPct}%`;
-  byId("kpi-rt-sub").textContent = (agOkCount > 0 || agWaitCount > 0)
-    ? `反重力可用 ${agOkCount} · 待验证 ${agWaitCount}`
-    : (unauthCount > 0 ? `还有 ${unauthCount} 个账号待授权` : "全部账号已就绪");
-
-  byId("kpi-running").textContent = state.runtimeAvailable ? runningCount : "—";
+  if (rtChip) rtChip.textContent = totalCount > 0 ? `${okPct}%可用` : "";
+  if (byId("kpi-running")) byId("kpi-running").textContent = state.runtimeAvailable ? String(runningCount) : "—";
   const liveDot = byId("live-running-dot");
   if (liveDot) liveDot.classList.toggle("is-idle", runningCount === 0);
-  byId("kpi-running-sub").textContent = runningCount > 0 ? `${runningCount} 个独立隔离窗口活跃` : "独立 Profile + 代理，互不串号";
+  if (byId("kpi-review")) byId("kpi-review").textContent = String(reviewCount);
 
-  byId("kpi-review").textContent = reviewCount;
-  const revChip = byId("kpi-review-chip");
-  if (revChip) revChip.textContent = paymentHasCount > 0 ? `已建付款 ${paymentHasCount}` : (paymentNoneCount > 0 ? `无付款 ${paymentNoneCount}` : "");
-  const revParts = [];
-  if (unverifiedFaceCount > 0) revParts.push(`人脸 ${unverifiedFaceCount}`);
-  if (unverifiedQrCount > 0) revParts.push(`仅扫码 ${unverifiedQrCount}`);
-  if (staleCount > 0) revParts.push(`${staleCount} 个超7天未开`);
-  byId("kpi-review-sub").textContent = revParts.length > 0 ? revParts.join(" · ") : "各项状态齐备";
-
-  for (const card of document.querySelectorAll(".kpi-card")) {
+  for (const card of document.querySelectorAll(".metric-pill[data-kpi-view]")) {
     card.classList.toggle("is-active", card.dataset.kpiView === state.view);
   }
 
   const aoBtn = byId("batch-auto-oauth-button");
   if (aoBtn) {
     aoBtn.classList.toggle("is-running", autoOAuthState.running);
+    const titleSpan = aoBtn.querySelector(".di-title") || aoBtn;
     if (autoOAuthState.running) {
-      aoBtn.textContent = `后台授权中 (${autoOAuthState.completed}/${autoOAuthState.total})`;
+      titleSpan.textContent = `后台授权中 (${autoOAuthState.completed}/${autoOAuthState.total})`;
     } else if (autoOAuthState.manualQueue.length > 0) {
-      aoBtn.textContent = `后台自动授权 · 待处理 ${autoOAuthState.manualQueue.length}`;
+      titleSpan.textContent = `后台自动授权 · 待处理 ${autoOAuthState.manualQueue.length}`;
     } else if (unauthCount > 0) {
-      aoBtn.textContent = `后台自动授权 (${unauthCount})`;
+      titleSpan.textContent = `后台自动授权 (${unauthCount})`;
     } else {
-      aoBtn.textContent = "后台自动授权";
+      titleSpan.textContent = "后台自动授权";
     }
   }
 
-  // 自定义账号分组列表（始终在左侧边栏展示，便于随时区分自己的号与别人的号）
+  // 自定义账号分组列表（统一极简线性图标 + 多分组快速搜索过滤）
+  const grpSearchWrap = byId("group-search-wrap");
+  if (grpSearchWrap) grpSearchWrap.hidden = state.customGroups.length <= 6;
+  const grpQ = String(state.groupSearch || "").trim().toLowerCase();
+
   const cgList = byId("custom-group-list");
   if (cgList) {
     cgList.replaceChildren();
     if (state.customGroups.length === 0) {
       cgList.append(node("p", "暂无分组，点上方 ＋ 新建", "tag-message"));
     } else {
-      const cgColors = ["#3b82f6", "#ec4899", "#f97316", "#8b5cf6", "#14b8a6", "#eab308"];
-      state.customGroups.forEach((grpName, idx) => {
-        const count = grpCounts.get(grpName) || 0;
-        const selected = state.view === "custom_group" && state.customGroup === grpName;
-        const row = node("div", "", "custom-group-row");
-        const selBtn = button("", "tag-filter cg-select-btn" + (selected ? " is-active" : "") + (count === 0 ? " is-empty" : ""), () => setView("custom_group", grpName));
-        if (selected) selBtn.setAttribute("aria-current", "true");
-        const nl = node("span", "", "nav-label");
-        const gDot = node("span", "", "nav-dot");
-        gDot.style.backgroundColor = cgColors[idx % cgColors.length];
-        const label = node("span", grpName);
-        label.title = grpName;
-        nl.append(gDot, label);
-        selBtn.append(nl, node("span", String(count), "nav-count"));
+      const visibleGroups = grpQ
+        ? state.customGroups.filter((name) => name.toLowerCase().includes(grpQ))
+        : state.customGroups;
 
-        const ops = node("div", "", "cg-row-actions");
-        const renBtn = button("✎", "cg-icon-btn", (e) => {
-          e.stopPropagation();
-          openCustomGroupDialog({ mode: "rename", oldName: grpName });
-        });
-        renBtn.title = `重命名分组「${grpName}」`;
-        const delBtn = button("×", "cg-icon-btn danger", (e) => {
-          e.stopPropagation();
-          deleteCustomGroup(grpName, count);
-        });
-        delBtn.title = `删除分组「${grpName}」（不会删除组内账号）`;
-        ops.append(renBtn, delBtn);
-        row.append(selBtn, ops);
-        cgList.append(row);
-      });
+      if (visibleGroups.length === 0) {
+        cgList.append(node("p", "未匹配到分组", "tag-message"));
+      } else {
+        visibleGroups.forEach((grpName) => {
+          const count = grpCounts.get(grpName) || 0;
+          const selected = state.view === "custom_group" && state.customGroup === grpName;
+          const row = node("div", "", "custom-group-row");
+          const selBtn = button("", "tag-filter cg-select-btn" + (selected ? " is-active" : "") + (count === 0 ? " is-empty" : ""), () => setView("custom_group", grpName));
+          if (selected) selBtn.setAttribute("aria-current", "true");
+          const nl = node("span", "", "nav-label");
+          const label = node("span", grpName);
+          label.title = grpName;
+          nl.append(makeFolderSvg(), label);
+          selBtn.append(nl, node("span", String(count), "nav-count"));
 
-      const ugSelected = state.view === "custom_group" && state.customGroup === "__ungrouped__";
-      const ugBtn = button("", "tag-filter" + (ugSelected ? " is-active" : "") + (ungroupedCount === 0 ? " is-empty" : ""), () => setView("custom_group", "__ungrouped__"));
-      if (ugSelected) ugBtn.setAttribute("aria-current", "true");
-      const ugNl = node("span", "", "nav-label");
-      const ugDot = node("span", "", "nav-dot dot-free");
-      ugNl.append(ugDot, node("span", "未分组"));
-      ugBtn.append(ugNl, node("span", String(ungroupedCount), "nav-count"));
-      cgList.append(ugBtn);
+          const ops = node("div", "", "cg-row-actions");
+          const renBtn = button("✎", "cg-icon-btn", (e) => {
+            e.stopPropagation();
+            openCustomGroupDialog({ mode: "rename", oldName: grpName });
+          });
+          renBtn.title = `重命名分组「${grpName}」`;
+          const delBtn = button("×", "cg-icon-btn danger", (e) => {
+            e.stopPropagation();
+            deleteCustomGroup(grpName, count);
+          });
+          delBtn.title = `删除分组「${grpName}」（不会删除组内账号）`;
+          ops.append(renBtn, delBtn);
+          row.append(selBtn, ops);
+          cgList.append(row);
+        });
+      }
+
+      if (!grpQ || "未分组".includes(grpQ)) {
+        const ugSelected = state.view === "custom_group" && state.customGroup === "__ungrouped__";
+        const ugBtn = button("", "tag-filter" + (ugSelected ? " is-active" : "") + (ungroupedCount === 0 ? " is-empty" : ""), () => setView("custom_group", "__ungrouped__"));
+        if (ugSelected) ugBtn.setAttribute("aria-current", "true");
+        const ugNl = node("span", "", "nav-label");
+        const ugDot = node("span", "", "nav-dot dot-free");
+        ugNl.append(ugDot, node("span", "未分组"));
+        ugBtn.append(ugNl, node("span", String(ungroupedCount), "nav-count"));
+        cgList.append(ugBtn);
+      }
     }
   }
 
   const tagList = byId("tag-list");
-  tagList.replaceChildren();
-  if (tags.size === 0) tagList.append(node("p", "暂无标签", "tag-message"));
-  for (const [tag, count] of [...tags.entries()].sort((a, b) => a[0].localeCompare(b[0], "zh-CN"))) {
-    const selected = state.view === "tag" && state.tag === tag;
-    const item = button("", "tag-filter" + (selected ? " is-active" : ""), () => setView("tag", tag));
-    if (selected) item.setAttribute("aria-current", "true");
-    const name = node("span", tag);
-    name.title = tag;
-    item.append(name, node("span", String(count), "nav-count"));
-    tagList.append(item);
+  if (tagList) {
+    tagList.replaceChildren();
+    if (tags.size === 0) tagList.append(node("p", "暂无标签", "tag-message"));
+    for (const [tag, count] of [...tags.entries()].sort((a, b) => a[0].localeCompare(b[0], "zh-CN"))) {
+      const selected = state.view === "tag" && state.tag === tag;
+      const item = button("", "tag-filter" + (selected ? " is-active" : ""), () => setView("tag", tag));
+      if (selected) item.setAttribute("aria-current", "true");
+      const name = node("span", tag);
+      name.title = tag;
+      item.append(name, node("span", String(count), "nav-count"));
+      tagList.append(item);
+    }
   }
 
   const resetBtn = byId("reset-filters-btn");
@@ -1354,6 +1423,7 @@ function renderNavigation() {
     );
     resetBtn.hidden = !hasActiveFilter;
   }
+  renderActiveFilterChips();
   renderListFilterBanner();
   applyClassificationModeUi();
 }
@@ -1787,7 +1857,7 @@ function updateBatchSelectBar(filteredList, pageSlice) {
   const bar = byId("batch-select-bar");
   const count = state.selected.size;
   bar.hidden = count === 0;
-  byId("batch-select-count").textContent = `已勾选 ${count} 个账号`;
+  byId("batch-select-count").textContent = `已选 ${count}`;
 
   const allFiltered = filteredList || state.lastFiltered || filteredAccounts();
   const visible = pageSlice || state.lastPageSlice || allFiltered;
@@ -1818,10 +1888,104 @@ function updateBatchSelectBar(filteredList, pageSlice) {
   }
 }
 
+function computeUnifiedStatus(account, rtSum, basicOnly) {
+  if (account.antigravityState === "restricted" || rtSum?.checkStatus === "restricted") {
+    return {
+      label: "已封号",
+      cls: "is-err",
+      title: rtSum?.lastError || "该账号的反重力服务已停用或封禁",
+    };
+  }
+  if (account.antigravityState === "ineligible" || rtSum?.checkStatus === "ineligible") {
+    return {
+      label: rtSum?.ineligibleCode === "UNSUPPORTED_LOCATION" ? "地区不支持" : "资格不符",
+      cls: "is-err",
+      title: rtSum?.lastError || "loadCodeAssist 返回资格或地区不符",
+    };
+  }
+  if (account.antigravityState === "needs_verification" || rtSum?.checkStatus === "needs_verification") {
+    const round = resolveVerifyRound(account) || 1;
+    const roundLabel = formatVerifyRoundLabel(round);
+    const extraLoc = rtSum?.ineligibleCode === "UNSUPPORTED_LOCATION" ? " · 地区不符" : "";
+    const detail = round >= 2
+      ? `Cloud Console 一验已通过（历史通过 ${Math.max(1, Number(account.verifyPassCount) || 1)} 轮），当前触发${roundLabel}${rtSum?.lastError ? " · " + rtSum.lastError : ""}`
+      : (account.consoleVerified === "unverified"
+        ? `Cloud Console 实测拦一验（尚未通过一验）${rtSum?.lastError ? " · " + rtSum.lastError : ""}`
+        : `Google 返回需验证（${roundLabel}）${rtSum?.lastError ? " · " + rtSum.lastError : ""}`);
+    return {
+      label: roundLabel + extraLoc,
+      cls: round >= 2 ? "is-round2" : "is-warn",
+      title: detail,
+    };
+  }
+  if (account.antigravityState === "available") {
+    if (basicOnly) {
+      return {
+        label: "仅基础 Gemini",
+        cls: "is-basic",
+        title: "仅拿到基础 Gemini 周额度（无 Claude/GPT 与 5h 桶），尚未确认通过 Cloud Console 一验",
+      };
+    }
+    if (rtSum?.pingStatus === "ok") {
+      return {
+        label: "实测可用",
+        cls: "is-ok",
+        title: `已通过 1-token 对话活检（${rtSum.pingModel || "flash"}${rtSum.pingLatencyMs ? ` · ${rtSum.pingLatencyMs}ms` : ""}），账号正常未封`,
+      };
+    }
+    if (rtSum?.pingStatus === "rate_limited") {
+      return {
+        label: "可用 · 限流",
+        cls: "is-ok",
+        title: "实测返回 429 额度限流，账号本身未封禁",
+      };
+    }
+    return {
+      label: "反重力可用",
+      cls: "is-ok",
+      title: "已通过反重力验证，可在右侧面板或菜单中执行 1-token 对话活检",
+    };
+  }
+  if (rtPanel.hasToken(account.id)) {
+    return {
+      label: "RT 已存",
+      cls: "is-muted",
+      title: "已保存刷新令牌，尚未检测反重力状态（点击打开 RT 面板）",
+    };
+  }
+  return {
+    label: "RT 未存",
+    cls: "is-muted",
+    title: "尚未保存刷新令牌（点击导入或发起网页授权）",
+  };
+}
+
+function makeDotsSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+  for (const cx of [5, 12, 19]) {
+    const c = document.createElementNS(ns, "circle");
+    c.setAttribute("cx", String(cx));
+    c.setAttribute("cy", "12");
+    c.setAttribute("r", "1.7");
+    svg.append(c);
+  }
+  return svg;
+}
+
 function appendAccount(row, account) {
   const sec = state.secretsMap.get(account.id);
   const checked = state.selected.has(account.id);
+  const running = state.running.has(account.id);
   row.classList.toggle("is-selected", checked);
+  row.classList.toggle("is-running", running);
+  row.classList.toggle("is-banned", account.antigravityState === "restricted");
+  row.classList.toggle("is-inspected", state.inspectedAccountId === account.id);
 
   // 1. 复选框列（支持 Shift+点击 区间连选）
   const checkTd = node("td", "", "check-cell");
@@ -1857,25 +2021,34 @@ function appendAccount(row, account) {
     updateBatchSelectBar(state.lastFiltered, state.lastPageSlice);
   });
   checkTd.append(cb);
+
+  // 行点击打开右侧详情抽屉（避开按钮、输入框与链接）
+  row.addEventListener("click", (ev) => {
+    if (ev.target.closest("button, input, select, a, label, .inline-note-editor")) return;
+    openInspector(account.id);
+  });
   row.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     openRowContextMenu(ev.clientX, ev.clientY, account);
   });
 
-  // 2. 账号 / 凭证列（邮箱 + 快捷一键复制：密码 / RT / 实时 2FA / 辅助邮箱，移除易混淆的「密码已存」）
+  // 2. 账号与凭证列（清爽 2 行，无外框铁条）
   const identity = node("td");
   const titleLine = node("div", "", "account-title-row");
   const dot = node("span", "", "profile-dot");
   dot.style.backgroundColor = pickColor(account);
-  dot.title = "Chrome 窗口区分色";
+  dot.title = "窗口区分色";
   const primaryTitle = node("span", account.name || account.email, "cell-primary account-email-title");
   primaryTitle.title = account.email;
   titleLine.append(dot, primaryTitle);
+  if (running) {
+    titleLine.append(node("span", "运行中", "running-tag"));
+  }
   const copyBtn = button("复制", "copy-chip", (e) => {
     e.stopPropagation();
     copyText(account.email, "邮箱 " + account.email);
   });
-  copyBtn.title = "点击复制邮箱地址";
+  copyBtn.title = "复制邮箱地址";
   titleLine.append(copyBtn);
   identity.append(titleLine);
 
@@ -1885,26 +2058,23 @@ function appendAccount(row, account) {
     identity.append(subEmail);
   }
 
-  const running = state.running.has(account.id);
-  row.classList.toggle("is-running", running);
-  row.classList.toggle("is-banned", account.antigravityState === "restricted");
-
-  // 凭证快捷一键复制条（单行紧凑分段微条）
+  // 超轻量无框凭证条（高频密码/RT/2FA/全套常驻，辅邮/+RT 悬停渐现）
   const credStrip = node("div", "", "cred-strip");
+  const hasRt = rtPanel.hasToken(account.id);
   if (sec?.hasPassword) {
     const pwdBtn = button("密码", "cred-btn", (e) => {
       e.stopPropagation();
       copyRowPassword(account, pwdBtn);
     });
-    pwdBtn.title = "点击一键复制登录密码（DPAPI 加密保管）";
+    pwdBtn.title = "一键复制登录密码";
     credStrip.append(pwdBtn);
   }
-  if (rtPanel.hasToken(account.id)) {
+  if (hasRt) {
     const rtCopyBtn = button("RT", "cred-btn cred-rt", (e) => {
       e.stopPropagation();
       copyRowRt(account, rtCopyBtn);
     });
-    rtCopyBtn.title = "点击一键复制完整 refresh_token";
+    rtCopyBtn.title = "一键复制 refresh_token";
     credStrip.append(rtCopyBtn);
   }
   if (sec?.hasTotp) {
@@ -1920,96 +2090,33 @@ function appendAccount(row, account) {
     );
     totpBtn.dataset.accountId = account.id;
     totpBtn.dataset.period = String(period);
-    totpBtn.title = "点击一键复制当前 6 位 2FA 动态码";
+    totpBtn.title = "一键复制 6 位 2FA 动态码";
     credStrip.append(totpBtn);
   }
-  if (account.recoveryEmail) {
-    const recBtn = button("辅邮", "cred-btn cred-rec", (e) => {
-      e.stopPropagation();
-      copyRowRecovery(account, recBtn);
-    });
-    recBtn.title = "点击一键复制辅助邮箱：" + account.recoveryEmail;
-    credStrip.append(recBtn);
-  }
-  const hasRt = rtPanel.hasToken(account.id);
   const bundleBtn = button("全套", "cred-btn cred-bundle", (e) => {
     e.stopPropagation();
     copyRowBundle(account, false, bundleBtn);
   });
-  bundleBtn.title = "一键复制：邮箱----密码----2FA原密钥----辅助邮箱（不含 RT）";
-  const bundleRtBtn = button("+RT", "cred-btn cred-bundle-rt", (e) => {
-    e.stopPropagation();
-    copyRowBundle(account, true, bundleRtBtn);
-  });
-  bundleRtBtn.disabled = !hasRt;
-  bundleRtBtn.title = hasRt
-    ? "一键复制：邮箱----密码----2FA原密钥----辅助邮箱----RT"
-    : "该账号尚未保存 RT，请先授权或导入 RT";
-  credStrip.append(bundleBtn, bundleRtBtn);
+  bundleBtn.title = "复制：邮箱----密码----2FA----辅邮";
+  credStrip.append(bundleBtn);
+  if (hasRt) {
+    const bundleRtBtn = button("+RT", "cred-btn cred-secondary cred-bundle-rt", (e) => {
+      e.stopPropagation();
+      copyRowBundle(account, true, bundleRtBtn);
+    });
+    bundleRtBtn.title = "复制：邮箱----密码----2FA----辅邮----RT";
+    credStrip.append(bundleRtBtn);
+  }
+  if (account.recoveryEmail) {
+    const recBtn = button("辅邮", "cred-btn cred-secondary cred-rec", (e) => {
+      e.stopPropagation();
+      copyRowRecovery(account, recBtn);
+    });
+    recBtn.title = "复制辅助邮箱：" + account.recoveryEmail;
+    credStrip.append(recBtn);
+  }
   identity.append(credStrip);
 
-  if (account.familyGroupId || account.familyGroupName) {
-    const fgBar = node("div", "", "family-slot-bar");
-    const rolePrefix = account.familyRole === "manager" ? "母号" : "子号";
-    const gLabel = account.familyGroupName || account.familyGroupId;
-    const slotText = account.familySlot ? ` · ${account.familySlot}位` : "";
-    const fgChip = node(
-      "span",
-      `${rolePrefix} · ${gLabel}${slotText}`,
-      "chip " + (account.familyRole === "manager" ? "chip-family-mgr" : "chip-family-mem"),
-    );
-    fgChip.title = `家庭组：${gLabel}${account.familyRole === "manager" ? "（管理员）" : "（成员）"}${slotText}`;
-    fgBar.append(fgChip);
-
-    if (state.familyView) {
-      const slotSel = document.createElement("select");
-      slotSel.className = "family-slot-select";
-      slotSel.setAttribute("aria-label", "调整家庭组组位");
-      slotSel.title = "手动调整组位（若目标组位有人将自动互换）";
-      for (let s = 1; s <= 6; s++) {
-        const o = node("option", `${s}号位`);
-        o.value = String(s);
-        slotSel.append(o);
-      }
-      slotSel.value = String(account.familySlot >= 1 && account.familySlot <= 6 ? account.familySlot : 1);
-      slotSel.addEventListener("change", async (e) => {
-        e.stopPropagation();
-        try {
-          await invoke("family_update_member", {
-            accountId: account.id,
-            familySlot: Number(slotSel.value),
-            swapSlot: true,
-          });
-          await loadWorkspace();
-          message(`已将 ${account.email} 调整到 ${slotSel.value} 号位。`);
-        } catch (err) {
-          message("调整组位失败：" + String(err.message || err), true);
-        }
-      });
-      const leaveBtn = button("移出", "micro-link", async (e) => {
-        e.stopPropagation();
-        try {
-          await invoke("family_update_member", { accountId: account.id, remove: true });
-          await loadWorkspace();
-          message(`已将 ${account.email} 移出家庭组。`);
-        } catch (err) {
-          message("移出失败：" + String(err.message || err), true);
-        }
-      });
-      fgBar.append(slotSel, leaveBtn);
-    }
-    identity.append(fgBar);
-  }
-  const nonBlockerTags = (account.tags || []).filter((t) => !BLOCKER_TAG_SET.has(t));
-  if (nonBlockerTags.length > 0) {
-    const tags = node("div", "", "pills");
-    for (const tag of nonBlockerTags) {
-      const tagButton = button(tag, "tag-pill", () => setView("tag", tag));
-      tagButton.title = tag;
-      tags.append(tagButton);
-    }
-    identity.append(tags);
-  }
   if (account.notes) {
     const note = node("div", account.notes, "note inline-note is-editable");
     note.title = account.notes + "\n（双击原地快速编辑备注）";
@@ -2027,212 +2134,189 @@ function appendAccount(row, account) {
     identity.append(addNoteBtn);
   }
 
-  // 3. 状态 · 权益 · 付款与分组列
+  // 3. 状态与属性列（严格 1 主状态点 + 无框纯文字元信息）
   const service = node("td");
   const entStack = node("div", "", "entitlement-stack");
   const rtSum = rtPanel.getSummary(account.id);
-
   const basicOnly = isBasicGeminiOnly(account);
-  const row1 = node("div", "", "badge-row");
-  row1.append(rtPanel.pillFor(account, { isBasicGeminiOnly: basicOnly }));
+  const unified = computeUnifiedStatus(account, rtSum, basicOnly);
 
+  const row1 = node("div", "", "status-primary-row");
+  const statusBtn = document.createElement("button");
+  statusBtn.type = "button";
+  statusBtn.className = "status-indicator " + unified.cls;
+  statusBtn.title = unified.title + "（点击查看 RT 与检测记录）";
+  statusBtn.append(node("span", "", "status-dot"), node("span", unified.label));
+  statusBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    rtPanel.open(account);
+  });
+  row1.append(statusBtn);
+
+  // 仅付费订阅展示轻量等级标；普通账号留白，杜绝灰胶囊堆砌
   const tierText = rtSum?.tierLabel
     || (/ultra/i.test(account.subscription || "") ? "AI Ultra"
       : (/\bpro\b/i.test(account.subscription || "") ? "AI Pro" : ""));
-  if (tierText) {
-    const tierCls = tierText === "AI Ultra" ? "chip chip-ultra"
-      : (tierText === "AI Pro" ? "chip chip-pro" : "chip chip-tier");
-    row1.append(node("span", tierText, tierCls));
+  if (tierText === "AI Ultra") {
+    row1.append(node("span", "Ultra", "tier-badge is-ultra"));
+  } else if (tierText === "AI Pro") {
+    row1.append(node("span", "Pro", "tier-badge is-pro"));
   }
-  if (account.region) {
-    const regionChip = node("span", account.region, "chip chip-region");
-    regionChip.title = "Google 关联国家/地区：" + account.region;
-    row1.append(regionChip);
-  }
-  if (rtPanel.hasToken(account.id)) {
-    const testing = state.checkingRt.has(account.id);
-    const testBtn = button(testing ? "检测中…" : "测 RT", "chip chip-test-rt", (e) => {
-      e.stopPropagation();
-      testAccountRt(account);
-    });
-    testBtn.disabled = testing;
-    testBtn.title = "一键测 RT 活性、同步额度并发送 1 条极简消息实测对话（自动抓出暗封/停用号）";
-    row1.append(testBtn);
-  }
-  entStack.append(row1);
 
-  const row2 = node("div", "", "badge-row");
-  let agBadgeText = "反重力未测";
-  let agBadgeCls = "chip chip-muted";
-  let agTitle = "尚未检测反重力资格，可点上方「测 RT」一键检测";
-  if (account.antigravityState === "available") {
-    if (basicOnly) {
-      agBadgeText = rtSum?.pingStatus === "ok" ? "● 基础对话 · 未验一验" : "● 仅基础 Gemini";
-      agBadgeCls = "chip chip-basic-gemini";
-      agTitle = "当前仅拿到基础 Gemini 周额度（无 Claude/GPT 与 5h 桶），且尚未确认通过 Cloud Console 一验；加入家庭组/升级订阅后通常会触发一验";
-    } else if (rtSum?.pingStatus === "ok") {
-      agBadgeText = "● 实测可对话";
-      agBadgeCls = "chip chip-ag-ok";
-      agTitle = `已通过 1-token 发消息实测（${rtSum.pingModel || "flash"}${rtSum.pingLatencyMs ? ` · ${rtSum.pingLatencyMs}ms` : ""}），账号正常未封`;
-    } else if (rtSum?.pingStatus === "rate_limited") {
-      agBadgeText = "● 反重力·限流";
-      agBadgeCls = "chip chip-ag-ok";
-      agTitle = "实测返回 429 额度上限/限流，账号本身未封禁";
-    } else {
-      agBadgeText = "● 反重力可用";
-      agBadgeCls = "chip chip-ag-ok";
-      agTitle = "已通过反重力验证，可点「测 RT」执行 1-token 对话活检";
-    }
-  } else if (account.antigravityState === "needs_verification") {
-    const round = resolveVerifyRound(account) || 1;
-    const roundLabel = formatVerifyRoundLabel(round);
-    const extraLoc = rtSum?.ineligibleCode === "UNSUPPORTED_LOCATION" ? " · 地区不符" : "";
-    const row1AlreadyShowsRound = Boolean(rtSum && rtSum.checkStatus === "needs_verification");
-    if (row1AlreadyShowsRound) {
-      if (account.consoleVerified === "verified" || round >= 2) {
-        agBadgeText = "Console 已过" + extraLoc;
-        agBadgeCls = "chip chip-info";
-        agTitle = `Cloud Console 一验已通过（历史通过 ${Math.max(1, Number(account.verifyPassCount) || 1)} 轮），当前触发反重力 ${roundLabel}（常见为扫码/人脸）${rtSum?.lastError ? " · " + rtSum.lastError : ""}`;
-      } else if (account.consoleVerified === "unverified") {
-        agBadgeText = "Console 未过" + extraLoc;
-        agBadgeCls = "chip chip-ag-warn";
-        agTitle = `Cloud Console 实测拦截一验（尚未通过一验）${rtSum?.lastError ? " · " + rtSum.lastError : ""}`;
-      } else {
-        agBadgeText = "一验未测" + extraLoc;
-        agBadgeCls = "chip chip-muted";
-        agTitle = `尚无一验通过记录（默认归为「待一验」；可在「批量工具 → 探测验证方式 → Cloud Console 模式」核验一验状态）${rtSum?.lastError ? " · " + rtSum.lastError : ""}`;
-      }
-    } else {
-      agBadgeText = roundLabel + extraLoc;
-      agBadgeCls = round >= 2 ? "chip chip-round2" : "chip chip-ag-warn";
-      agTitle = rtSum?.lastError || `Google 返回 VALIDATION_REQUIRED（${roundLabel}），请点右侧「验证」完成账号验证`;
-    }
-  } else if (account.antigravityState === "ineligible") {
-    agBadgeText = rtSum?.ineligibleCode === "UNSUPPORTED_LOCATION" ? "✕ 地区不支持" : "✕ 资格不符";
-    agBadgeCls = "chip chip-ag-err";
-    agTitle = rtSum?.lastError || "loadCodeAssist 返回资格不符";
-  } else if (account.antigravityState === "restricted") {
-    agBadgeText = "✕ 已封号/停用";
-    agBadgeCls = "chip chip-ag-err";
-    agTitle = rtSum?.lastError || "该账号的反重力服务已停用或封禁";
-  }
-  const agChip = node("span", agBadgeText, agBadgeCls);
-  agChip.title = agTitle;
-  row2.append(agChip);
-
-  if (state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id) {
-    const dcChip = button("★ 默认 Chrome", "chip chip-default-chrome", (e) => {
-      e.stopPropagation();
-      restoreDefaultChrome(false);
-    });
-    dcChip.title = "当前系统默认 Chrome 数据已切换为此账号（点击可一键恢复原默认 Chrome 数据）";
-    row2.append(dcChip);
-  }
   const activeAgEmail = String(state.antigravityEnv?.activeEmail || "").toLowerCase();
   const isAgActive = Boolean(activeAgEmail && activeAgEmail === String(account.email || "").toLowerCase());
   if (isAgActive) {
-    const agActiveChip = node("span", "● 当前 AG", "chip chip-ag-active");
-    agActiveChip.dataset.agOnly = "1";
-    agActiveChip.title = `当前本机 Antigravity 正使用该账号（${state.antigravityEnv?.mode || ""}）`;
-    row2.append(agActiveChip);
+    const agActiveBadge = node("span", "当前 AG", "tier-badge is-active-sys");
+    agActiveBadge.dataset.agOnly = "1";
+    agActiveBadge.title = `当前本机 Antigravity 正使用该账号（${state.antigravityEnv?.mode || ""}）`;
+    row1.append(agActiveBadge);
   }
+  if (state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id) {
+    const dcBadge = button("默认 Chrome", "tier-badge is-dc", (e) => {
+      e.stopPropagation();
+      restoreDefaultChrome(false);
+    });
+    dcBadge.title = "当前系统默认 Chrome 已接管为此账号（点击一键恢复）";
+    row1.append(dcBadge);
+  }
+  entStack.append(row1);
 
-  const accTags = Array.isArray(account.tags) ? account.tags : [];
-  if (accTags.includes("无法降级")) {
-    const bChip = button("仅扫码", "chip chip-blocker-lock", (e) => {
-      e.stopPropagation();
-      state.statusFilter = "blocker_no_downgrade";
-      byId("status-filter").value = "blocker_no_downgrade";
-      render();
-    });
-    bChip.title = "服务端锁死扫码无法降级（点击筛选全部无法降级账号，可在小浮窗或详情中取消）";
-    row2.append(bChip);
+  // 第 2 行：无边框中性元信息 + 仅真正卡点显示小标
+  const row2 = node("div", "", "status-meta-row");
+  const metaParts = [];
+  if (account.region) {
+    metaParts.push(node("span", account.region));
   }
-  if (accTags.includes("人脸")) {
-    const fChip = button("需人脸", "chip chip-blocker-face", (e) => {
-      e.stopPropagation();
-      state.statusFilter = "blocker_face";
-      byId("status-filter").value = "blocker_face";
-      render();
-    });
-    fChip.title = "短信验证后仍触发人脸/证件二次验证（点击筛选全部需人脸账号，可在小浮窗或详情中取消）";
-    row2.append(fChip);
-  }
-  if (accTags.includes("缺生日") || account.ageStatus === "needs_birthday") {
-    const bdChip = button("缺生日", "chip chip-blocker-bday", (e) => {
-      e.stopPropagation();
-      state.statusFilter = "blocker_birthday";
-      byId("status-filter").value = "blocker_birthday";
-      render();
-    });
-    bdChip.title = "Google 提示需先确认/补填出生日期（点击筛选，可在详情页一键打开补填生日页）";
-    row2.append(bdChip);
-  }
-
-  if (account.paymentProfileStatus === "has_profile") {
-    const payChip = button("已建付款", "chip chip-pay-has", (e) => {
-      e.stopPropagation();
-      openAccountUrl(account, PAYMENTS_SETTINGS_URL, "Google 付款资料页");
-    });
-    payChip.title = "已检测到 Google Payments 付款资料（点击用独立浏览器直接打开付款资料页）";
-    row2.append(payChip);
-  } else if (account.paymentProfileStatus === "no_profile") {
-    const payChip = button("无付款资料", "chip chip-pay-none", (e) => {
-      e.stopPropagation();
-      openAccountUrl(account, PAYMENTS_SETTINGS_URL, "Google 付款资料页");
-    });
-    payChip.title = "尚未建立 Google Payments 付款资料（点击打开付款中心）";
-    row2.append(payChip);
-  }
-
   if (account.accountGroup) {
-    const grpChip = button(account.accountGroup, "chip chip-custom-group", (e) => {
+    const grpLink = button(account.accountGroup, "meta-link", (e) => {
       e.stopPropagation();
       setView("custom_group", account.accountGroup);
     });
-    grpChip.title = `自定义账号分组：${account.accountGroup}（点击筛选该组）`;
-    row2.append(grpChip);
+    grpLink.title = `分组：${account.accountGroup}（点击筛选该组）`;
+    metaParts.push(grpLink);
   }
-
-  entStack.append(row2);
-  service.append(entStack);
-
-  const metaRow = node("div", "", "meta-inline");
+  if (account.familyGroupId || account.familyGroupName) {
+    const rolePrefix = account.familyRole === "manager" ? "母号" : "子号";
+    const gLabel = account.familyGroupName || account.familyGroupId;
+    const slotText = account.familySlot ? `·${account.familySlot}位` : "";
+    const fgSpan = node("span", `${rolePrefix} ${gLabel}${slotText}`);
+    fgSpan.title = `Google 家庭组：${gLabel}`;
+    metaParts.push(fgSpan);
+  }
+  if (account.paymentProfileStatus === "has_profile") {
+    const payLink = button("已建付款", "meta-link", (e) => {
+      e.stopPropagation();
+      openAccountUrl(account, PAYMENTS_SETTINGS_URL, "Google 付款资料页");
+    });
+    payLink.title = "点击打开 Google 付款资料页";
+    metaParts.push(payLink);
+  } else if (account.paymentProfileStatus === "no_profile") {
+    metaParts.push(node("span", "无付款"));
+  }
   if (account.termsEffectiveDate) {
     const shortDate = account.termsEffectiveDate.replace(/^20(\d{2}-\d{2}-\d{2})$/, "$1");
-    const dSpan = node("span", "生效 " + shortDate);
-    dSpan.title = "Google 服务条款生效日：" + account.termsEffectiveDate;
-    metaRow.append(dSpan);
+    const dEl = node("span", shortDate);
+    dEl.title = "服务条款生效日：" + account.termsEffectiveDate;
+    metaParts.push(dEl);
   } else if (account.antigravityCheckedOn) {
     const shortDate = account.antigravityCheckedOn.replace(/^20(\d{2}-\d{2}-\d{2})$/, "$1");
-    metaRow.append(node("span", "核对 " + shortDate));
+    const dEl = node("span", shortDate);
+    dEl.title = "最近核对：" + account.antigravityCheckedOn;
+    metaParts.push(dEl);
   }
-  const probing = state.probingProfile.has(account.id);
-  const probeBtn = button(probing ? "读取中…" : "读资料", "micro-link", (e) => {
-    e.stopPropagation();
-    probeProfileInfo(account);
+  const nonBlockerTags = (account.tags || []).filter((t) => !BLOCKER_TAG_SET.has(t));
+  for (const tag of nonBlockerTags.slice(0, 2)) {
+    const tLink = button("#" + tag, "meta-link", (e) => {
+      e.stopPropagation();
+      setView("tag", tag);
+    });
+    tLink.title = "标签：" + tag;
+    metaParts.push(tLink);
+  }
+  metaParts.forEach((el, idx) => {
+    if (idx > 0) row2.append(node("span", "·", "meta-sep"));
+    row2.append(el);
   });
-  const canProbeEngine = account.browserEngine === "shardx" ? Boolean(state.shardxRuntime?.available) : state.chromeAvailable;
-  probeBtn.disabled = probing || !canProbeEngine;
-  probeBtn.title = "用该账号独立 Profile 后台读取 Google 关联地区、条款生效日、年龄状态与付款资料状态";
-  metaRow.append(probeBtn);
 
-  const probingFam = state.probingFamily.has(account.id);
-  const famProbeBtn = button(probingFam ? "探测中…" : "查家庭", "micro-link", (e) => {
-    e.stopPropagation();
-    probeFamilyGroupForAccount(account);
-  });
-  famProbeBtn.disabled = probingFam || !canProbeEngine;
-  famProbeBtn.title = "后台只读探测该账号的 Google 家庭组成员邮箱与空位，探测后弹出确认是否拉入分组";
-  metaRow.append(famProbeBtn);
-  service.append(metaRow);
+  // 真实验证卡点才使用轻色调小标签
+  const accTags = Array.isArray(account.tags) ? account.tags : [];
+  if (accTags.includes("无法降级")) {
+    const bTag = button("仅扫码", "blocker-tag is-warn", (e) => {
+      e.stopPropagation();
+      state.statusFilter = "blocker_no_downgrade";
+      if (byId("status-filter")) byId("status-filter").value = "blocker_no_downgrade";
+      state.page = 1;
+      render();
+    });
+    bTag.title = "无法降级（仅扫码），点击筛选全部同类账号";
+    row2.append(bTag);
+  }
+  if (accTags.includes("人脸")) {
+    const fTag = button("需人脸", "blocker-tag is-err", (e) => {
+      e.stopPropagation();
+      state.statusFilter = "blocker_face";
+      if (byId("status-filter")) byId("status-filter").value = "blocker_face";
+      state.page = 1;
+      render();
+    });
+    fTag.title = "触发人脸/自拍验证，点击筛选全部同类账号";
+    row2.append(fTag);
+  }
+  if (accTags.includes("缺生日") || account.ageStatus === "needs_birthday") {
+    const bdTag = button("缺生日", "blocker-tag is-violet", (e) => {
+      e.stopPropagation();
+      state.statusFilter = "blocker_birthday";
+      if (byId("status-filter")) byId("status-filter").value = "blocker_birthday";
+      state.page = 1;
+      render();
+    });
+    bdTag.title = "需补填出生日期，点击筛选";
+    row2.append(bdTag);
+  }
 
-  // 4. 代理出口列（两行结构化卡片：节点名 + 一键复制图标 / 等宽不换行 IP）
+  // 家庭组视图内保留快捷调位下拉
+  if (state.familyView && (account.familyGroupId || account.familyGroupName)) {
+    const slotSel = document.createElement("select");
+    slotSel.className = "family-slot-select";
+    slotSel.setAttribute("aria-label", "调整家庭组组位");
+    for (let s = 1; s <= 6; s++) {
+      const o = node("option", `${s}号位`);
+      o.value = String(s);
+      slotSel.append(o);
+    }
+    slotSel.value = String(account.familySlot >= 1 && account.familySlot <= 6 ? account.familySlot : 1);
+    slotSel.addEventListener("change", async (e) => {
+      e.stopPropagation();
+      try {
+        await invoke("family_update_member", { accountId: account.id, familySlot: Number(slotSel.value), swapSlot: true });
+        await loadWorkspace();
+        message(`已将 ${account.email} 调整到 ${slotSel.value} 号位。`);
+      } catch (err) {
+        message("调整组位失败：" + String(err.message || err), true);
+      }
+    });
+    const leaveBtn = button("移出", "micro-link", async (e) => {
+      e.stopPropagation();
+      try {
+        await invoke("family_update_member", { accountId: account.id, remove: true });
+        await loadWorkspace();
+        message(`已将 ${account.email} 移出家庭组。`);
+      } catch (err) {
+        message("移出失败：" + String(err.message || err), true);
+      }
+    });
+    row2.append(slotSel, leaveBtn);
+  }
+
+  if (row2.childNodes.length > 0) entStack.append(row2);
+  service.append(entStack);
+
+  // 4. 代理出口列（去框 2 行极简呈现）
   const network = node("td", "", "proxy-td");
   network.dataset.colKey = "proxy";
   const poolEntry = findPoolEntry(account.proxyId);
-  let modeLabel = connection[account.networkMode] || "跟随本机代理";
-  let cardTone = "";
+  let modeLabel = connection[account.networkMode] || "跟随系统";
+  let cardTone = "is-idle";
   if (account.networkMode === "proxy") {
     if (poolEntry) {
       modeLabel = poolEntry.name || "代理池节点";
@@ -2241,9 +2325,13 @@ function appendAccount(row, account) {
       modeLabel = "独立代理";
       cardTone = "is-ok";
     } else {
-      modeLabel = "独立代理（未填）";
+      modeLabel = "代理未填";
       cardTone = "is-warn";
     }
+  } else if (account.networkMode === "direct") {
+    modeLabel = "强制直连";
+  } else {
+    modeLabel = "跟随系统";
   }
   const proxyDisplay = poolEntry?.maskedUrl || sec?.proxyDisplay || account.proxyLabel || "";
   const exitParts = [];
@@ -2263,25 +2351,41 @@ function appendAccount(row, account) {
   } else if (account.networkMode === "proxy" && proxyDisplay) {
     const hostMatch = proxyDisplay.match(/@([^/:]+)(?::\d+)?/) || proxyDisplay.match(/\/\/([^/:]+)/);
     proxySubText = hostMatch ? hostMatch[1] : proxyDisplay;
-  } else if (account.networkMode === "direct") {
-    proxySubText = "未绑定独立代理";
-  } else {
-    proxySubText = "跟随系统网络";
   }
 
-  const pCard = node("div", "", "proxy-card" + (cardTone ? " " + cardTone : ""));
-  pCard.title = proxyTipParts.join(" · ");
+  const pBox = node("div", "", "proxy-clean " + cardTone);
+  pBox.title = proxyTipParts.join(" · ");
   const pTop = node("div", "", "proxy-top");
   const pName = node("span", "", "proxy-name");
   pName.append(node("span", "", "proxy-dot"), node("span", proxyTitleText));
   pTop.append(pName);
+
+  if (account.networkMode === "proxy") {
+    const pHost = String(poolEntry?.host || (proxySubText && /^[a-z0-9.-]+$/i.test(proxySubText) ? proxySubText : "")).toLowerCase();
+    const usedRec = (pHost && state.proxyUsedHosts?.[pHost]) || (poolEntry?.agyUsed ? {
+      accountId: poolEntry.agyUsedByAccountId,
+      email: poolEntry.agyUsedByEmail,
+      usedAt: poolEntry.agyUsedAt,
+    } : null);
+    if (usedRec) {
+      const sameOwner = Boolean(
+        (usedRec.accountId && usedRec.accountId === account.id) ||
+        (usedRec.email && usedRec.email.toLowerCase() === account.email.toLowerCase()),
+      );
+      const tag = node("span", sameOwner ? "已导AGY" : "仅养号", "proxy-agy-tag " + (sameOwner ? "is-self" : "is-other"));
+      tag.title = sameOwner
+        ? `该 IP (${pHost || "已绑定"}) 已由本号导出过 AGY（支持同号重导，禁止其他账号导 AGY）`
+        : `该 IP (${pHost || "已绑定"}) 已给 ${usedRec.email || "其他账号"} 导过 AGY；本号仍可用于日常养号，导 AGY 时会自动跳过`;
+      pTop.append(tag);
+    }
+  }
 
   if (account.networkMode === "proxy" && (poolEntry || sec?.hasProxy)) {
     const pCopyBtn = document.createElement("button");
     pCopyBtn.type = "button";
     pCopyBtn.className = "proxy-copy-icon";
     pCopyBtn.setAttribute("aria-label", "复制代理地址");
-    pCopyBtn.title = "一键复制完整代理连接串（" + proxyTipParts.join(" · ") + "）";
+    pCopyBtn.title = "一键复制完整代理连接串";
     const svgNS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -2289,7 +2393,7 @@ function appendAccount(row, account) {
     svg.setAttribute("height", "12");
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "2.1");
+    svg.setAttribute("stroke-width", "2");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
     const rect = document.createElementNS(svgNS, "rect");
@@ -2305,126 +2409,71 @@ function appendAccount(row, account) {
     pTop.append(pCopyBtn);
   }
 
-  pCard.append(pTop);
-  if (proxySubText) pCard.append(node("span", proxySubText, "proxy-ip"));
-  if (account.networkMode === "proxy") {
-    const pHost = String(poolEntry?.host || (proxySubText && /^[a-z0-9.-]+$/i.test(proxySubText) ? proxySubText : "")).toLowerCase();
-    const usedRec = (pHost && state.proxyUsedHosts?.[pHost]) || (poolEntry?.agyUsed ? {
-      accountId: poolEntry.agyUsedByAccountId,
-      email: poolEntry.agyUsedByEmail,
-      usedAt: poolEntry.agyUsedAt,
-    } : null);
-    if (usedRec) {
-      const sameOwner = Boolean(
-        (usedRec.accountId && usedRec.accountId === account.id) ||
-        (usedRec.email && usedRec.email.toLowerCase() === account.email.toLowerCase()),
-      );
-      const tag = node("span", sameOwner ? "🔒 已导AGY" : "仅养号", "proxy-agy-tag " + (sameOwner ? "is-self" : "is-other"));
-      tag.title = sameOwner
-        ? `该 IP (${pHost || "已绑定"}) 已由本号导出过 AGY（支持同号重导，禁止其他账号导 AGY）`
-        : `该 IP (${pHost || "已绑定"}) 已给 ${usedRec.email || "其他账号"} 导过 AGY；本号仍可用于日常养号，导 AGY 时会自动跳过`;
-      pTop.insertBefore(tag, pTop.lastElementChild?.classList?.contains("proxy-copy-icon") ? pTop.lastElementChild : null);
-    }
-  }
-  network.append(pCard);
+  pBox.append(pTop);
+  if (proxySubText) pBox.append(node("span", proxySubText, "proxy-ip"));
+  network.append(pBox);
 
-  // 5. 浏览器列
-  const browserCol = node("td");
-  browserCol.dataset.colKey = "browser";
-  const browserBox = node("div", "", "browser-col-box");
-  const browserLabel = state.runtimeAvailable ? (running ? "● 运行中" : "○ 未打开") : "检测中";
-  browserBox.append(pill(browserLabel, running ? "positive" : ""));
-  if (account.browserEngine === "shardx") {
-    const fpBadge = pill("指纹 158", "fp-engine");
-    const fpParts = [
-      account.fpTemplate ? `GPU模板: ${account.fpTemplate}` : "GPU: 自动固定",
-      account.fpCpu ? `CPU: ${account.fpCpu}核` : "",
-      account.fpTimezone ? `时区: ${account.fpTimezone}` : "",
-      account.fpSeed ? `种子: #${account.fpSeed}` : "",
-    ].filter(Boolean);
-    fpBadge.title = `ShardX C++ 指纹内核 158（独立目录 profiles/${account.id}--shardx）` + (fpParts.length ? "\n" + fpParts.join(" · ") : "");
-    browserBox.append(fpBadge);
-  }
-  if (account.lastOpenedAt) {
-    const last = new Date(account.lastOpenedAt);
-    const now = new Date();
-    const hhmm = `${String(last.getHours()).padStart(2, "0")}:${String(last.getMinutes()).padStart(2, "0")}`;
-    let compactTime = `${String(last.getMonth() + 1).padStart(2, "0")}/${String(last.getDate()).padStart(2, "0")}`;
-    if (last.toDateString() === now.toDateString()) compactTime = `今天 ${hhmm}`;
-    else if (new Date(now.getTime() - 86400000).toDateString() === last.toDateString()) compactTime = `昨天 ${hhmm}`;
-    const timeEl = node("span", compactTime, "cell-secondary");
-    timeEl.title = "最近打开：" + localizedDate.format(last);
-    const age = daysSince(account.lastOpenedAt);
-    if (!running && age != null && age >= 7) {
-      timeEl.textContent = `${age}天未开`;
-      timeEl.classList.add("stale-warn");
-    }
-    browserBox.append(timeEl);
-  } else {
-    browserBox.append(node("span", "从未打开", "cell-secondary"));
-  }
-  browserCol.append(browserBox);
-
-  // 6. 反重力额度 / 订阅列
+  // 5. 反重力额度列（去框无边框进度条）
   const quotaCol = usagePanel.renderCombinedCell(account, state.usage);
   quotaCol.dataset.colKey = "quota";
 
-  // 7. 操作列
+  // 6. 操作列（单排极简：打开/关闭 + 切号 + ··· 菜单）
   const actions = node("td");
   const stack = node("div", "", "action-stack");
-  const topRow = node("div", "", "action-row");
-  const subRow = node("div", "", "action-row");
 
   const opening = state.opening.has(account.id);
   const closing = state.closing.has(account.id);
   const verifying = state.verifying.has(account.id);
-  const rtOk = rtPanel.isAuthorized(account.id);
-  const authPending = rtPanel.isOAuthPending(account.id);
-
   const engineReady = account.browserEngine === "shardx"
     ? Boolean(state.shardxRuntime?.available)
     : state.chromeAvailable;
 
-  const openBtn = button(opening ? "启动中" : "打开", "act-btn act-open", () => openAccount(account));
-  openBtn.disabled = opening || closing || verifying || !engineReady;
-  openBtn.title = account.browserEngine === "shardx"
-    ? `打开 ${account.email} 的 ShardX C++ 指纹浏览器 158（独立目录）`
-    : ("打开 " + account.email + " 的独立 Chrome");
-  topRow.append(openBtn);
-
   if (running) {
-    const closeBtn = button(closing ? "关闭中" : "关闭", "act-btn act-close", () => closeAccount(account));
+    const closeBtn = button(closing ? "关闭中" : "关闭", "act-btn act-close", (e) => {
+      e.stopPropagation();
+      closeAccount(account);
+    });
     closeBtn.disabled = closing || verifying;
-    closeBtn.title = "仅关闭该账号对应的浏览器窗口（完整保留登录态 Cookie）";
-    topRow.append(closeBtn);
-  } else if (!rtOk) {
-    const authBtn = button(authPending ? "授权中…" : "授权", "act-btn act-auth", () => rtPanel.quickAuth(account, state.autoFloating, state.autoFill));
-    authBtn.disabled = authPending || opening || verifying || !engineReady;
-    authBtn.title = "拉起该号独立浏览器完成 Google 登录并保存 RT（支持自动填表与小浮窗）";
-    topRow.append(authBtn);
+    closeBtn.title = "关闭该账号独立浏览器窗口（保留登录态）";
+    stack.append(closeBtn);
+  } else {
+    const openBtn = button(opening ? "启动中" : "打开", "act-btn act-open", (e) => {
+      e.stopPropagation();
+      openAccount(account);
+    });
+    openBtn.disabled = opening || closing || verifying || !engineReady;
+    openBtn.title = account.browserEngine === "shardx"
+      ? `打开 ${account.email} 的 ShardX 指纹浏览器`
+      : `打开 ${account.email} 的独立 Chrome`;
+    stack.append(openBtn);
   }
 
-  const agBtn = button("切号", "act-btn act-ag" + (isAgActive ? " is-active" : ""), () => openAntigravitySwitchDialog(account));
+  const agBtn = button("切号", "act-btn act-ag" + (isAgActive ? " is-active" : ""), (e) => {
+    e.stopPropagation();
+    openAntigravitySwitchDialog(account);
+  });
   agBtn.dataset.agOnly = "1";
   agBtn.disabled = opening || closing || verifying;
   agBtn.title = isAgActive
-    ? `当前 Antigravity 已激活 ${account.email}（点击可选择「仅切换不启动」或「切换并启动」，右键菜单可一步静默切号）`
-    : `切号 Antigravity 至 ${account.email}（支持「仅切换不启动」或「切换并启动」，右键菜单可一步静默切号）`;
-  topRow.append(agBtn);
+    ? `当前 Antigravity 已激活 ${account.email}（点击切换或热切）`
+    : `切号 Antigravity 至 ${account.email}`;
+  stack.append(agBtn);
 
-  const verifyBtn = button(verifying ? "开启中" : "验证", "act-btn act-verify", () => verifyAntigravity(account));
-  verifyBtn.disabled = verifying || opening || closing || !engineReady;
-  verifyBtn.title = "验证反重力：打开该账号的 https://console.cloud.google.com/ 并自动开启 google-qr-sms-helper 插件";
-  const floatBtn = button("浮窗", "act-btn act-subtle", () => openFloatingFor(account.id));
-  floatBtn.title = "弹出置顶小浮窗，一键复制邮箱、密码、实时 2FA 和辅助邮箱";
-  const editBtn = button("详情", "act-btn act-subtle", () => editAccount(account));
-  editBtn.setAttribute("aria-label", "编辑与详情 " + account.email);
-  subRow.append(verifyBtn, floatBtn, editBtn);
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "act-btn act-more";
+  moreBtn.setAttribute("aria-label", "更多操作 " + account.email);
+  moreBtn.title = "更多操作（验证、小浮窗、测 RT、读资料、详情、删除）";
+  moreBtn.append(makeDotsSvg());
+  moreBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const r = moreBtn.getBoundingClientRect();
+    openRowContextMenu(r.right - 220, r.bottom + 6, account);
+  });
+  stack.append(moreBtn);
 
-  stack.append(topRow, subRow);
   actions.append(stack);
-
-  row.append(checkTd, identity, service, network, browserCol, quotaCol, actions);
+  row.append(checkTd, identity, service, network, quotaCol, actions);
 }
 
 function renderPaginationBar(totalItems, totalPages, pageStart, pageEnd, modeLabel = "账号") {
@@ -2480,7 +2529,7 @@ function render() {
     unverified_face: "未验证人脸",
     unverified_qr: "仅扫码验证",
     review: "待核对",
-    banned: "🚫 已封号账号",
+    banned: "已封号账号",
     payment_has: "已有付款资料",
     payment_none: "无付款资料",
     family_manager: "家庭组母号",
@@ -2488,7 +2537,7 @@ function render() {
     tier_ultra: "Google AI Ultra",
     tier_pro: "Google AI Pro",
     tier_free: "普通账号",
-    custom_group: state.customGroup === "__ungrouped__" ? "未分组账号" : `📁 ${state.customGroup}`,
+    custom_group: state.customGroup === "__ungrouped__" ? "未分组账号" : state.customGroup,
     tag: state.tag,
   };
   byId("view-title").textContent = heading[state.view] || "全部账号";
@@ -2496,9 +2545,7 @@ function render() {
   if (famToggle) famToggle.classList.toggle("is-active", state.familyView);
   const filtered = filteredAccounts();
   state.lastFiltered = filtered;
-  const runningNow = state.runtimeAvailable ? state.running.size : 0;
-  byId("view-count").textContent = filtered.length + " 个账号"
-    + (runningNow > 0 ? ` · ${runningNow} 窗口活跃` : "")
+  byId("view-count").textContent = filtered.length + " 个"
     + (state.familyView ? " · 家庭组视图" : "");
   byId("chrome-notice").hidden = state.chromeAvailable;
 
@@ -2547,7 +2594,7 @@ function render() {
 
       const headerTr = node("tr", "", "family-group-row");
       const td = node("td");
-      td.colSpan = 7;
+      td.colSpan = 6;
       const head = node("div", "", "family-group-head");
       const titleBox = node("div", "", "family-group-title");
       const toggleBtn = button(collapsed ? "▸" : "▾", "mini-btn", () => {
@@ -2606,7 +2653,7 @@ function render() {
       const collapsed = state.collapsedFamilyGroups.has("__ungrouped__");
       const headerTr = node("tr", "", "family-group-row is-ungrouped");
       const td = node("td");
-      td.colSpan = 7;
+      td.colSpan = 6;
       const head = node("div", "", "family-group-head");
       const titleBox = node("div", "", "family-group-title");
       const toggleBtn = button(collapsed ? "▸" : "▾", "mini-btn", () => {
@@ -2665,6 +2712,7 @@ function render() {
   state.lastPageSlice = pageSlice;
   list.replaceChildren(rows);
   updateBatchSelectBar(filtered, pageSlice);
+  if (state.inspectedAccountId) renderInspector();
 
   const empty = filtered.length === 0;
   byId("empty").hidden = !empty;
@@ -2725,7 +2773,7 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.0";
+  state.appVersion = data.appVersion || "0.12.1";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
@@ -5209,9 +5257,27 @@ function openCleanBannedDialog() {
 for (const item of document.querySelectorAll(".nav-item")) {
   item.addEventListener("click", () => setView(item.dataset.view));
 }
-for (const card of document.querySelectorAll(".kpi-card")) {
+for (const card of document.querySelectorAll(".metric-pill[data-kpi-view]")) {
   card.addEventListener("click", () => setView(card.dataset.kpiView || "all"));
 }
+function applySidebarCollapsedUi() {
+  const ws = byId("workspace-root");
+  const expandBtn = byId("sidebar-expand-btn");
+  if (ws) ws.classList.toggle("is-sidebar-collapsed", Boolean(state.sidebarCollapsed));
+  if (expandBtn) expandBtn.hidden = !state.sidebarCollapsed;
+}
+function toggleSidebarCollapsed() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  try { localStorage.setItem("caw.sidebarCollapsed", state.sidebarCollapsed ? "1" : "0"); } catch { /* ignore */ }
+  applySidebarCollapsedUi();
+}
+byId("sidebar-collapse-btn")?.addEventListener("click", toggleSidebarCollapsed);
+byId("sidebar-expand-btn")?.addEventListener("click", toggleSidebarCollapsed);
+byId("group-search-input")?.addEventListener("input", (event) => {
+  state.groupSearch = event.target.value;
+  renderNavigation();
+});
+applySidebarCollapsedUi();
 const autoFloatToggle = byId("auto-floating-toggle");
 autoFloatToggle.checked = state.autoFloating;
 autoFloatToggle.addEventListener("change", () => {
@@ -7798,7 +7864,7 @@ function startInlineNoteEdit(anchorEl, account) {
   input.addEventListener("blur", () => finish(true));
 }
 
-// 2) 顶栏与列显示下拉菜单
+// 2) 顶栏、筛选、视图与底部悬浮 Dock 下拉/上浮菜单
 function closeAllDropdowns() {
   for (const wrap of document.querySelectorAll(".dropdown-wrap")) {
     const trigger = wrap.querySelector(".dropdown-trigger");
@@ -7806,29 +7872,7 @@ function closeAllDropdowns() {
     if (menu) menu.hidden = true;
     if (trigger) trigger.setAttribute("aria-expanded", "false");
   }
-  const colMenu = byId("column-toggle-menu");
-  if (colMenu) colMenu.hidden = true;
-  byId("column-toggle-btn")?.setAttribute("aria-expanded", "false");
 }
-
-byId("column-toggle-btn")?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const btn = byId("column-toggle-btn");
-  const menu = byId("column-toggle-menu");
-  if (!btn || !menu) return;
-  const wasHidden = menu.hidden;
-  closeAllDropdowns();
-  closeRowContextMenu();
-  if (wasHidden) {
-    menu.hidden = false;
-    btn.setAttribute("aria-expanded", "true");
-    const r = btn.getBoundingClientRect();
-    const mw = menu.getBoundingClientRect().width || 180;
-    menu.style.left = `${Math.max(8, Math.min(r.right - mw, window.innerWidth - mw - 10))}px`;
-    menu.style.top = `${r.bottom + 6}px`;
-  }
-});
-byId("column-toggle-menu")?.addEventListener("click", (e) => e.stopPropagation());
 
 for (const wrap of document.querySelectorAll(".dropdown-wrap")) {
   const trigger = wrap.querySelector(".dropdown-trigger");
@@ -7842,10 +7886,13 @@ for (const wrap of document.querySelectorAll(".dropdown-wrap")) {
     menu.hidden = !wasHidden;
     trigger.setAttribute("aria-expanded", wasHidden ? "true" : "false");
   });
-  if (!menu.classList.contains("col-toggle-menu")) {
-    menu.addEventListener("click", () => closeAllDropdowns());
-  } else {
+  const keepOpen = menu.classList.contains("filter-popover")
+    || menu.classList.contains("view-opts-popover")
+    || menu.classList.contains("theme-popover");
+  if (keepOpen) {
     menu.addEventListener("click", (e) => e.stopPropagation());
+  } else {
+    menu.addEventListener("click", () => closeAllDropdowns());
   }
 }
 
@@ -7888,8 +7935,11 @@ function openRowContextMenu(clientX, clientY, account) {
 
   addItem(running ? "关闭该账号浏览器" : "打开独立浏览器", () => (running ? closeAccount(account) : openAccount(account)));
   addItem("弹出置顶小浮窗", () => openFloatingFor(account.id));
+  if (!state.minimalMode) {
+    addItem("验证反重力 (Cloud Console)", () => verifyAntigravity(account));
+  }
   addItem(
-    sec?.hasPassword ? "⚡ 后台自动登录浏览器（不改 RT）" : "⚡ 后台自动登录浏览器（需先存密码）",
+    sec?.hasPassword ? "后台自动登录浏览器（不改 RT）" : "后台自动登录浏览器（需先存密码）",
     () => openAutoLoginDialog([account.id], account.email),
     { disabled: !sec?.hasPassword },
   );
@@ -7898,19 +7948,19 @@ function openRowContextMenu(clientX, clientY, account) {
   }
   const isDefaultChromeAcc = Boolean(state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id);
   addItem(
-    isDefaultChromeAcc ? "↩ 恢复原默认 Chrome 数据" : "★ 设为默认 Chrome 数据",
+    isDefaultChromeAcc ? "恢复原默认 Chrome 数据" : "设为默认 Chrome 数据",
     () => (isDefaultChromeAcc ? restoreDefaultChrome(true) : activateDefaultChromeFor(account)),
     { active: isDefaultChromeAcc },
   );
   if (!state.minimalMode) {
-    addItem("▶ 仅切号 Antigravity（不启动）", () => runAntigravitySwitchDirect(account, "auto", true, { launch: false }));
+    addItem("仅切号 Antigravity（不启动）", () => runAntigravitySwitchDirect(account, "auto", true, { launch: false }));
     addItem(
-      state.antigravityEnv?.supportsHotSwitch ? "⚡ 无感热切 Antigravity（不关主窗口）" : "▶ 切号并启动 Antigravity",
+      state.antigravityEnv?.supportsHotSwitch ? "无感热切 Antigravity（不关主窗口）" : "切号并启动 Antigravity",
       () => runAntigravitySwitchDirect(account, "auto", true, { launch: true }),
     );
-    addItem("⚙ 切号策略 / 独立多开…", () => openAntigravitySwitchDialog(account));
+    addItem("切号策略 / 独立多开…", () => openAntigravitySwitchDialog(account));
     if (state.antigravityEnv?.supportsMultiInstance && hasRt) {
-      addItem("▶ 独立多开 Antigravity 实例", () => runAntigravitySwitchDirect(account, "multi_instance", true, { launch: true }));
+      addItem("独立多开 Antigravity 实例", () => runAntigravitySwitchDirect(account, "multi_instance", true, { launch: true }));
     }
   }
   addSep();
@@ -7926,18 +7976,19 @@ function openRowContextMenu(clientX, clientY, account) {
     try {
       await invoke("quick_update_account", { accountId: account.id, notes: next.trim() });
       await loadWorkspace();
-      message("✓ 备注已更新。");
+      message("备注已更新。");
     } catch (err) {
       message(String(err.message || err), true);
     }
   });
   addItem("移入自定义分组…", () => openCustomGroupDialog({ mode: "assign", accountIds: [account.id] }));
-  addItem(tags.includes("人脸") ? "✓ 取消「人脸」标记" : "标记「人脸」", () => toggleQuickTag(account, "人脸"), { active: tags.includes("人脸") });
-  addItem(tags.includes("无法降级") ? "✓ 取消「仅扫码」标记" : "标记「仅扫码」", () => toggleQuickTag(account, "无法降级"), { active: tags.includes("无法降级") });
-  addItem(tags.includes("缺生日") ? "✓ 取消「缺生日」标记" : "标记「缺生日」", () => toggleQuickTag(account, "缺生日"), { active: tags.includes("缺生日") });
+  addItem(tags.includes("人脸") ? "取消「人脸」标记" : "标记「人脸」", () => toggleQuickTag(account, "人脸"), { active: tags.includes("人脸") });
+  addItem(tags.includes("无法降级") ? "取消「仅扫码」标记" : "标记「仅扫码」", () => toggleQuickTag(account, "无法降级"), { active: tags.includes("无法降级") });
+  addItem(tags.includes("缺生日") ? "取消「缺生日」标记" : "标记「缺生日」", () => toggleQuickTag(account, "缺生日"), { active: tags.includes("缺生日") });
   addSep();
   if (hasRt) addItem("一键测 RT / 查额度", () => testAccountRt(account));
-  addItem("后台读资料（地区/付款/年龄）", () => probeProfileInfo(account));
+  addItem("后台读资料（地区 / 付款 / 年龄）", () => probeProfileInfo(account));
+  addItem("探测 Google 家庭组", () => probeFamilyGroupForAccount(account));
   if (account.paymentProfileStatus !== "no_profile") {
     addItem("自动关闭付款资料…", () => closeAccountPaymentProfileFromRow(account), { danger: true });
   }
@@ -8376,11 +8427,20 @@ document.addEventListener("keydown", (event) => {
     editAccount(null);
     return;
   }
+  if (event.ctrlKey && event.key === "\\" && !openModal) {
+    event.preventDefault();
+    toggleSidebarCollapsed();
+    return;
+  }
   if (event.key === "Escape" && !openModal) {
     const anyMenuOpen = !byId("row-context-menu")?.hidden || [...document.querySelectorAll(".dropdown-menu")].some((m) => !m.hidden);
     if (anyMenuOpen) {
       closeAllDropdowns();
       closeRowContextMenu();
+      return;
+    }
+    if (state.inspectedAccountId) {
+      closeInspector();
       return;
     }
     if (state.query) {
@@ -8396,6 +8456,166 @@ document.addEventListener("keydown", (event) => {
     }
   }
 });
+
+// 12) 右侧滑出式账号详情抽屉 (Inspector Drawer)
+function closeInspector() {
+  state.inspectedAccountId = "";
+  const drawer = byId("account-inspector");
+  if (drawer) drawer.hidden = true;
+  for (const tr of document.querySelectorAll("#account-list tr.is-inspected")) {
+    tr.classList.remove("is-inspected");
+  }
+}
+
+function openInspector(accountId) {
+  if (!accountId) {
+    closeInspector();
+    return;
+  }
+  state.inspectedAccountId = accountId;
+  for (const tr of document.querySelectorAll("#account-list tr[data-account-id]")) {
+    tr.classList.toggle("is-inspected", tr.dataset.accountId === accountId);
+  }
+  renderInspector();
+}
+
+function renderInspector() {
+  const drawer = byId("account-inspector");
+  const body = byId("inspector-body");
+  if (!drawer || !body) return;
+  const account = state.accounts.find((a) => a.id === state.inspectedAccountId);
+  if (!account) {
+    closeInspector();
+    return;
+  }
+  const sec = state.secretsMap.get(account.id);
+  const rtSum = rtPanel.getSummary(account.id);
+  const running = state.running.has(account.id);
+  const hasRt = rtPanel.hasToken(account.id);
+  const poolEntry = findPoolEntry(account.proxyId);
+  const unified = computeUnifiedStatus(account, rtSum, isBasicGeminiOnly(account));
+
+  const dotEl = byId("insp-dot");
+  if (dotEl) dotEl.style.backgroundColor = pickColor(account);
+  if (byId("insp-title")) byId("insp-title").textContent = account.name || account.email;
+  if (byId("insp-sub")) {
+    byId("insp-sub").textContent = account.name ? account.email : unified.label;
+  }
+
+  body.replaceChildren();
+
+  // 1. 高频快捷操作区
+  const actGrid = node("div", "", "insp-actions-grid");
+  const engineReady = account.browserEngine === "shardx"
+    ? Boolean(state.shardxRuntime?.available)
+    : state.chromeAvailable;
+  const openBtn = button(running ? "关闭浏览器" : "打开浏览器", "insp-act" + (running ? " is-danger" : " is-primary"), () => (running ? closeAccount(account) : openAccount(account)));
+  openBtn.disabled = !running && !engineReady;
+  actGrid.append(openBtn);
+
+  const floatBtn = button("弹出小浮窗", "insp-act", () => openFloatingFor(account.id));
+  actGrid.append(floatBtn);
+
+  if (!state.minimalMode) {
+    actGrid.append(button("切号 AG", "insp-act", () => openAntigravitySwitchDialog(account)));
+    const verBtn = button("验证反重力", "insp-act", () => verifyAntigravity(account));
+    verBtn.disabled = !engineReady;
+    actGrid.append(verBtn);
+    const rtTestBtn = button(state.checkingRt.has(account.id) ? "检测中…" : "测 RT 额度", "insp-act", () => (hasRt ? testAccountRt(account) : rtPanel.open(account)));
+    rtTestBtn.disabled = state.checkingRt.has(account.id);
+    actGrid.append(rtTestBtn);
+  }
+  const editFullBtn = button("编辑详情", "insp-act", () => editAccount(account));
+  actGrid.append(editFullBtn);
+  body.append(actGrid);
+
+  // 2. 凭据一键复制区
+  const credSec = node("section", "", "insp-sec");
+  credSec.append(node("div", "快捷凭据", "insp-sec-title"));
+  const credGrid = node("div", "", "insp-cred-grid");
+  const addCred = (label, sub, onClick, disabled = false) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "insp-cred-btn";
+    b.disabled = disabled;
+    b.append(node("span", label), node("span", sub, "cell-secondary"));
+    b.addEventListener("click", () => onClick(b));
+    credGrid.append(b);
+  };
+  addCred("复制邮箱", "Email", () => copyText(account.email, "邮箱 " + account.email));
+  addCred("复制密码", sec?.hasPassword ? "已存" : "未存", (btn) => copyRowPassword(account, btn), !sec?.hasPassword);
+  addCred("复制 2FA", sec?.hasTotp ? `${remainingSeconds(sec.totpPeriod || 30)}s` : "未存", (btn) => copyRowTotp(account, btn), !sec?.hasTotp);
+  addCred("复制 RT", hasRt ? "已存" : "未存", (btn) => copyRowRt(account, btn), !hasRt);
+  addCred("复制全套", "不含 RT", (btn) => copyRowBundle(account, false, btn));
+  addCred("全套 + RT", hasRt ? "含 RT" : "无 RT", (btn) => copyRowBundle(account, true, btn), !hasRt);
+  credSec.append(credGrid);
+  body.append(credSec);
+
+  // 3. 状态与资产属性
+  const infoSec = node("section", "", "insp-sec");
+  const infoHead = node("div", "", "insp-sec-head");
+  infoHead.append(node("span", "状态与属性", "insp-sec-title"));
+  const probeTools = node("div", "", "quota-head-tools");
+  probeTools.style.opacity = "1";
+  const pBtn = button(state.probingProfile.has(account.id) ? "读取中…" : "读资料", "text-button", () => probeProfileInfo(account));
+  pBtn.disabled = state.probingProfile.has(account.id) || !engineReady;
+  const fBtn = button(state.probingFamily.has(account.id) ? "探测中…" : "查家庭", "text-button", () => probeFamilyGroupForAccount(account));
+  fBtn.disabled = state.probingFamily.has(account.id) || !engineReady;
+  probeTools.append(pBtn, fBtn);
+  infoHead.append(probeTools);
+  infoSec.append(infoHead);
+
+  const kvList = node("div", "", "insp-kv-list");
+  const addKv = (k, v) => {
+    const rowEl = node("div", "", "insp-kv");
+    rowEl.append(node("span", k, "insp-k"), node("span", v || "—", "insp-v"));
+    kvList.append(rowEl);
+  };
+  addKv("当前状态", unified.label);
+  addKv("订阅等级", rtSum?.tierLabel || account.subscription || "普通账号");
+  addKv("关联地区", account.region || "未检测");
+  addKv("账号分组", account.accountGroup || "未分组");
+  addKv("付款资料", account.paymentProfileStatus === "has_profile" ? "已建付款资料" : (account.paymentProfileStatus === "no_profile" ? "无付款资料" : "未检测"));
+  addKv("家庭组", account.familyGroupName || account.familyGroupId ? `${account.familyRole === "manager" ? "母号" : "子号"} · ${account.familyGroupName || account.familyGroupId}` : "未入组");
+  addKv("浏览器引擎", account.browserEngine === "shardx" ? "ShardX 指纹内核 158" : "独立 Chrome");
+  addKv("最近打开", account.lastOpenedAt ? localizedDate.format(new Date(account.lastOpenedAt)) : "从未打开");
+  addKv("代理出口", account.networkMode === "proxy" ? `${poolEntry?.name || "独立代理"}${poolEntry?.host ? ` (${poolEntry.host})` : ""}` : (connection[account.networkMode] || "跟随系统"));
+  if (account.recoveryEmail) addKv("辅助邮箱", account.recoveryEmail);
+  infoSec.append(kvList);
+  body.append(infoSec);
+
+  // 4. 备注区
+  const noteSec = node("section", "", "insp-sec");
+  const noteHead = node("div", "", "insp-sec-head");
+  noteHead.append(node("span", "备注", "insp-sec-title"));
+  noteHead.append(button("编辑备注", "text-button", async () => {
+    const next = await appPrompt("备注内容（留空清除）：", account.notes || "", { title: `编辑备注 · ${account.email}` });
+    if (next === null) return;
+    await invoke("quick_update_account", { accountId: account.id, notes: next.trim() });
+    await loadWorkspace();
+    message("备注已更新。");
+  }));
+  noteSec.append(noteHead);
+  noteSec.append(node("div", account.notes || "暂无备注", "insp-note-box"));
+  body.append(noteSec);
+
+  // 5. 底部维护操作
+  const footSec = node("section", "", "insp-sec");
+  const footGrid = node("div", "", "insp-cred-grid");
+  const isDc = Boolean(state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id);
+  const dcBtn = button(isDc ? "恢复原默认 Chrome" : "设为默认 Chrome", "insp-act", () => (isDc ? restoreDefaultChrome(true) : activateDefaultChromeFor(account)));
+  const delBtn = button("删除账号", "insp-act is-danger", () => {
+    state.editing = account;
+    openDeleteConfirm();
+  });
+  footGrid.append(dcBtn, delBtn);
+  footSec.append(footGrid);
+  body.append(footSec);
+
+  drawer.hidden = false;
+}
+
+byId("inspector-close")?.addEventListener("click", closeInspector);
 
 applyDensityUi();
 applyHiddenColumnsUi();

@@ -355,7 +355,7 @@
 
       if (quotas.length === 0) {
         const emptyBox = node("div", "", "quota-empty-bar");
-        emptyBox.append(node("span", "暂无额度", "cell-secondary no-data"), tools);
+        emptyBox.append(node("span", "—", "quota-empty-dash"), tools);
         cell.append(emptyBox);
       } else {
         const historicalStates = {

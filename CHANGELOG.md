@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.12.1
+
+### Complete UI Redesign — Obsidian Prism × Gemini Aesthetic
+- **90/10 Neutral Restraint & Prism × Gemini Color System** (`src/renderer/styles.css`, `src/renderer/floating.css`):
+  - Re-tuned all 8 preset themes around Obsidian Prism's tonal elevation and Google Gemini's signature light (`#FFFFFF` / `#F0F4F9` / `#0B57D0` / `#D3E3FD`) and dark (`#131314` / `#1E1F20` / `#A8C7FA` / `#E3E3E3`) color ladders, eliminating glare and oversaturated visual clutter.
+  - Replaced scattered Emoji UI chrome with consistent 1.8px stroke monochrome SVG icons across sidebar, toolbar, and floating window.
+- **2-Layer Flush Workspace Header (Reclaims 250px+ Viewport)** (`src/renderer/index.html`, `src/renderer/renderer.js`):
+  - Replaced the 4 bulky KPI cards with a calm single-line clickable inline metric strip inside the 52px header bar, pared top actions down to 4 clean triggers, and unified all 9 filter dimensions into a structured **Filter Popover (`筛选`)** with dismissible active filter chips.
+  - Consolidated automation & display toggles (auto-quota 8m, floating window, auto-fill, compact density, column visibility, trash) into a single **View Popover (`视图`)**.
+- **Serene Collapsible Sidebar (`Ctrl+\`) & Searchable Groups**:
+  - Streamlined top navigation to 5 core views + collapsible **细分视图** and **标签** sections, removed rainbow dots and the permanently pinned 8-ball theme card (moved into a compact footer Theme & Language popover), doubling visible vertical room for custom account groups and adding an instant inline group filter when >6 groups exist.
+- **Zero-Clutter 6-Column Two-Line Table**:
+  - Eliminated badge fatigue and duplicate status pills via a unified single status dot + clean text + borderless metadata (`地区 · 分组 · 家庭组 · 付款 · 日期`), showing pills only for paid tiers (`Ultra` / `Pro`), active runtime/system states, and actionable verification blockers.
+  - Removed box-in-box borders around proxy cells, quota cells (`src/renderer/usage.js`), and credential strips; pared resting row actions to `打开/关闭`, `切号`, and `···` overflow menu, doubling visible rows per screen (~58px comfortable / ~44px compact).
+- **Right-Side Slide-Over Account Inspector & Bottom Floating Batch Dock**:
+  - Clicking any account row smoothly slides in a 382px right-side **Account Inspector Drawer** with 1-click actions, credential copies, full metadata, notes editor, and maintenance tools without losing table context (`Esc` to close).
+  - Replaced the 16-button inline selection wall with a centered bottom **Floating Batch Dock** grouping all 16 batch operations into 3 crisp drop-up menus + direct `导出 / AGY` and `删除` actions with zero table layout shift.
+
 ## v0.12.0
 
 ### Performance Overhaul (1,000+ Accounts Smooth Operation)
