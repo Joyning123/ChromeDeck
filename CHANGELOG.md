@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.12.0
+
+### Performance Overhaul (1,000+ Accounts Smooth Operation)
+- **Materialized `latest_quotas` Table & Auto-Compaction** (`desktop/store.cjs`):
+  - Replaced full-table `ROW_NUMBER()` scans over `quota_snapshots` with an indexed `latest_quotas` table maintained incrementally on every write (guarded against out-of-order historical imports) and cleaned up automatically on account deletion.
+  - Caps `quota_snapshots` history at the latest 30 entries per `(account_id, quota_group)` and performs an idempotent one-time prune + `VACUUM` on startup for legacy bloated databases (benchmark on 1,038 accounts: SQLite size **57.95 MB → 10.56 MB**, `usageOverview()` **2,390 ms → 4.3 ms**).
+- **Environment Probe Cache & Non-Blocking Profile Scanner** (`desktop/main.cjs`, `desktop/browser.cjs`):
+  - Added 60-second stale-while-revalidate caching (with instant mutation invalidation) for `defaultChrome`, `antigravityEnv`, and `shardxRuntime` probes in `workspace_data`, removing ~2.3s of synchronous `powershell.exe` / `reg.exe` / `tasklist` freezes on every refresh.
+  - Added chunked async `browser.runningProfilesAsync()` via `fs.promises` (22 ms non-blocking across 1,026 profile directories).
+- **Paginated Table & Renderer Optimizations** (`src/renderer/`):
+  - Added table pagination (`50 / 100 / 200 / 500 / 全部显示`, default `100` rows/page, persisted via `localStorage`), cutting rendered DOM nodes by ~10× on 1,000+ account workspaces.
+  - Header checkbox toggles the current page cleanly without rebuilding the DOM, paired with an inline **全选全部筛选结果 (N)** button in the batch selection bar.
+  - Collapsed 20+ separate `.filter()` passes in `renderNavigation()` into a single loop, switched `findPoolEntry()` to an O(1) `Map`, added early exit for empty search queries, coalesced concurrent `loadWorkspace()` calls with 350 ms debounced background refreshes, and paused TOTP/running-state timers while hidden.
+
+### New Features
+- **One-Click Conditional Proxy Reclaim & Load Balancing** (`desktop/wave-a.cjs`, `desktop/main.cjs`, `src/renderer/`):
+  - Filter & reclaim bound proxies in one click by condition (banned/restricted, sold/custom group, zero weekly quota excluding unprobed or already-reset snapshots) with dry-run preview and before/after average node load telemetry, plus direct **解绑代理** in the batch selection bar.
+- **Dedup-Aware Batch Import + Drag-and-Drop + Batch Focus**:
+  - Supports dragging and dropping `.txt` / `.csv` files directly into the batch import modal, detects internal duplicates and existing accounts (with Gmail dot normalization), and offers post-import one-click **选中本次全新导入** / **选中本次全部** / **仅筛选查看本次批次** actions.
+- **Zero-Dependency Batch Email / List Filter (`.xlsx` / `.csv` / `.txt`)**:
+  - Paste multi-line emails or drop `.xlsx` / `.csv` / `.txt` spreadsheets (parsed natively via built-in `zlib` + OOXML reader without third-party dependencies) to match against existing accounts, filter or bulk-select hits, and copy unmatched emails.
+  - Pasting 2+ emails into the main search bar automatically launches the batch list filter.
+- **Host-Level AGY Used-IP Anti-Reuse Guard** (`desktop/proxy-pool.cjs`, `desktop/batch-import.cjs`):
+  - Tracks exported AGY proxy hosts (`usedHosts` ledger across all ports so switching HTTP/SOCKS5 ports on the same IP is caught) to prevent upstream duplicate-IP rejections.
+  - Always allows same-account re-export, deduplicates within the same export batch, offers optional automatic swap to clean proxies and optional host marking on pure proxy list exports (`proxies-*.txt`), while never restricting normal browser nurturing (`养号`).
+  - Proxy pool modal supports filtering by AGY usage status, releasing individual/batch host locks, and bulk importing historical used IPs.
+- **Auto-OAuth / Auto-Login Polish** (`desktop/auto-oauth.cjs`):
+  - Expanded alternative verification link matcher to cover `更多验证方法` / `more ways to verify`.
+
 ## v0.11.1
 
 ### Highlights & Fixes

@@ -158,6 +158,46 @@ function isProfileRunning(profileDir) {
   }
 }
 
+async function isProfileRunningAsync(profileDir) {
+  const lockfile = path.join(profileDir, "lockfile");
+  let handle = null;
+  try {
+    handle = await fs.promises.open(lockfile, "r+");
+    await handle.close();
+    return false;
+  } catch (error) {
+    if (handle) { try { await handle.close(); } catch { /* ignore */ } }
+    if (error?.code === "ENOENT") return false;
+    return error?.code === "EBUSY" || error?.code === "EACCES" || error?.code === "EPERM";
+  }
+}
+
+async function runningProfilesAsync(profilesRoot) {
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(profilesRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const active = new Set();
+  const dirs = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const m = PROFILE_DIR_RE.exec(entry.name);
+    if (!m) continue;
+    dirs.push({ id: m[1].toLowerCase(), dir: path.join(profilesRoot, entry.name) });
+  }
+  const CHUNK = 32;
+  for (let i = 0; i < dirs.length; i += CHUNK) {
+    const slice = dirs.slice(i, i + CHUNK);
+    const flags = await Promise.all(slice.map((item) => isProfileRunningAsync(item.dir)));
+    for (let j = 0; j < slice.length; j += 1) {
+      if (flags[j]) active.add(slice[j].id);
+    }
+  }
+  return [...active].sort();
+}
+
 function runningProfiles(profilesRoot) {
   if (!fs.existsSync(profilesRoot)) return [];
   const active = new Set();
@@ -477,6 +517,7 @@ module.exports = {
   isAvailable: (customPath = "") => Boolean(findChrome(customPath)),
   isProfileRunning,
   runningProfiles,
+  runningProfilesAsync,
   brandProfile,
   launchProfile,
   closeProfile,

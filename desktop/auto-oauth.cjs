@@ -51,7 +51,7 @@ const NEXT_BTN_RE = /^(下一步|Next|次へ|繼續|继续|Continue)$/i;
 const CONSENT_APPROVE_BTN_RE = /^(继续|繼續|允许|允許|登录|登入|Continue|Allow|Sign in|続行|許可|ログイン)$/i;
 const DISMISS_BTN_RE = /^(以后再说|以後再說|以后再设置|暂不|暫不|暂不设置|跳过|跳過|不用了|稍后再说|稍後再說|Not now|Maybe later|Remind me later|Skip|No,?\s*thanks|Cancel|後で|スキップ|今はしない)$/i;
 const INTERSTITIAL_ACCEPT_BTN_RE = /^(我了解|我瞭解|接受|确认|確認|继续|繼續|I understand|Accept|Confirm|Continue|同意する|続行|確認)$/i;
-const TRY_ANOTHER_WAY_RE = /试试其他方式|試試其他方式|尝试其他方式|try another way|別の方法を試す/i;
+const TRY_ANOTHER_WAY_RE = /试试其他方式|試試其他方式|尝试其他方式|更多验证方法|更多驗證方法|try another way|more ways to verify|別の方法を試す/i;
 
 const TOTP_OPTION_RE = /authenticator|身份验证器|身份驗證器|google 身份|动态码|驗證碼應用程式|認証システム/i;
 const RECOVERY_OPTION_RE = /recovery email|辅助邮箱|輔助電子郵件|备用邮箱|确认.*邮箱|確認.*電子郵件|再設定用のメールアドレス/i;

@@ -248,12 +248,82 @@ async function transportForAccount(accountId) {
 
 // ---------------------------------------------------------------- 账号与浏览器操作
 
-function getShardXRuntime() {
+const ENV_CACHE_TTL_MS = 60000;
+const envProbeCache = {
+  defaultChrome: { value: null, at: 0, refreshing: false },
+  antigravityEnv: { value: null, at: 0, refreshing: false },
+  shardxRuntime: { value: null, at: 0, key: "" },
+};
+
+function invalidateEnvCache(which = "all") {
+  if (which === "all" || which === "defaultChrome") envProbeCache.defaultChrome.at = 0;
+  if (which === "all" || which === "antigravityEnv") envProbeCache.antigravityEnv.at = 0;
+  if (which === "all" || which === "shardxRuntime") envProbeCache.shardxRuntime.at = 0;
+}
+
+function getCachedDefaultChromeStatus(force = false) {
+  const now = Date.now();
+  const slot = envProbeCache.defaultChrome;
+  if (!force && slot.value && (now - slot.at) < ENV_CACHE_TTL_MS) {
+    return slot.value;
+  }
+  if (!force && slot.value && !slot.refreshing) {
+    // Stale-while-revalidate：立即返回旧值，异步微任务刷新，绝不阻塞主进程
+    slot.refreshing = true;
+    setTimeout(() => {
+      try {
+        slot.value = getDefaultChrome().getStatus();
+        slot.at = Date.now();
+      } catch { /* ignore */ } finally {
+        slot.refreshing = false;
+      }
+    }, 50);
+    return slot.value;
+  }
+  slot.value = getDefaultChrome().getStatus();
+  slot.at = now;
+  return slot.value;
+}
+
+function getCachedAntigravityEnv(force = false) {
+  const now = Date.now();
+  const slot = envProbeCache.antigravityEnv;
+  if (!force && slot.value && (now - slot.at) < ENV_CACHE_TTL_MS) {
+    return slot.value;
+  }
+  if (!force && slot.value && !slot.refreshing) {
+    slot.refreshing = true;
+    setTimeout(() => {
+      try {
+        slot.value = getAntigravitySwitcher().detectEnvironment();
+        slot.at = Date.now();
+      } catch { /* ignore */ } finally {
+        slot.refreshing = false;
+      }
+    }, 80);
+    return slot.value;
+  }
+  slot.value = getAntigravitySwitcher().detectEnvironment();
+  slot.at = now;
+  return slot.value;
+}
+
+function getShardXRuntime(force = false) {
   const cfg = getSettingsStore().get();
-  return fingerprintMod.resolveShardXRuntime({
-    dataDirectory: getStore().directory,
+  const dir = getStore().directory;
+  const key = `${dir}|${cfg.shardxPath || ""}`;
+  const now = Date.now();
+  const slot = envProbeCache.shardxRuntime;
+  if (!force && slot.value && slot.key === key && (now - slot.at) < ENV_CACHE_TTL_MS) {
+    return slot.value;
+  }
+  slot.value = fingerprintMod.resolveShardXRuntime({
+    dataDirectory: dir,
     customPath: cfg.shardxPath || "",
   });
+  slot.key = key;
+  slot.at = now;
+  return slot.value;
 }
 
 function accountProfileDir(account) {
@@ -308,10 +378,10 @@ function registerCustomGroupName(name) {
 function hasAccountBrowserProfile(account) {
   try {
     const dir = accountProfileDir(account);
-    if (!dir || !fs.existsSync(dir)) return false;
+    if (!dir || !existsSync(dir)) return false;
     return (
-      fs.existsSync(path.join(dir, "Default", "Network", "Cookies")) ||
-      fs.existsSync(path.join(dir, "Default", "Cookies"))
+      existsSync(path.join(dir, "Default", "Network", "Cookies")) ||
+      existsSync(path.join(dir, "Default", "Cookies"))
     );
   } catch {
     return false;
@@ -327,7 +397,9 @@ async function handleWorkspaceData(args) {
     try { s.backfillVerificationFromQuotas(); } catch { /* non-fatal */ }
   }
   const cfg = getSettingsStore().get();
-  const accounts = s.list().map((acc) => ({
+  // 批量预扫描存在目录，避免 1000+ 账号重复无效 stat
+  const rawAccounts = s.list();
+  const accounts = rawAccounts.map((acc) => ({
     ...acc,
     verifyRound: storeMod.resolveVerifyRound(acc),
     hasBrowserProfile: hasAccountBrowserProfile(acc),
@@ -346,9 +418,9 @@ async function handleWorkspaceData(args) {
     fivesim: getFiveSimStore().getPublic(),
     oauthClient: rt.getDefaultClientSummary(),
     extensions: verifyMod.listInstalledExtensions(s.directory, cfg.customQrExtensionDir || ""),
-    defaultChrome: getDefaultChrome().getStatus(),
-    antigravityEnv: getAntigravitySwitcher().detectEnvironment(),
-    shardxRuntime: getShardXRuntime(),
+    defaultChrome: getCachedDefaultChromeStatus(false),
+    antigravityEnv: getCachedAntigravityEnv(false),
+    shardxRuntime: getShardXRuntime(false),
     fpTimezoneOptions: fingerprintMod.TIMEZONE_OPTIONS,
     fpLangOptions: fingerprintMod.LANG_OPTIONS,
   };
@@ -4451,6 +4523,7 @@ const handlers = {
   settings_get: async () => getSettingsStore().get(),
   settings_save: async (args) => {
     const saved = getSettingsStore().save(args);
+    invalidateEnvCache("all");
     scheduleNextAutoQuota();
     floating?.pushState();
     return saved;
@@ -4571,7 +4644,7 @@ const handlers = {
       extensions: verifyMod.listInstalledExtensions(getStore().directory, getSettingsStore().get().customQrExtensionDir || ""),
     };
   },
-  default_chrome_status: async () => getDefaultChrome().getStatus(),
+  default_chrome_status: async () => getCachedDefaultChromeStatus(true),
   default_chrome_activate: async (args) => {
     const accountId = String(args?.accountId || "").trim();
     if (!accountId) throw new Error("缺少账号标识。");
@@ -4586,6 +4659,7 @@ const handlers = {
       writeBackPrevious: Boolean(args?.writeBackPrevious),
       forceClose: Boolean(args?.forceClose),
     });
+    invalidateEnvCache("defaultChrome");
     if (window && !window.isDestroyed()) {
       try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
     }
@@ -4596,6 +4670,7 @@ const handlers = {
       writeBackCurrent: Boolean(args?.writeBackCurrent),
       forceClose: Boolean(args?.forceClose),
     });
+    invalidateEnvCache("defaultChrome");
     if (window && !window.isDestroyed()) {
       try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
     }
@@ -4624,7 +4699,7 @@ const handlers = {
     }
     return { ok: false };
   },
-  antigravity_detect: async () => getAntigravitySwitcher().detectEnvironment(),
+  antigravity_detect: async () => getCachedAntigravityEnv(true),
   antigravity_pick_exe: async () => {
     const pick = await dialog.showOpenDialog(window || null, {
       title: "选择 Antigravity.exe 可执行文件",
@@ -4634,7 +4709,7 @@ const handlers = {
     if (pick.canceled || !pick.filePaths?.length) return { canceled: true };
     const exePath = pick.filePaths[0];
     getSettingsStore().save({ antigravityExePath: exePath });
-    return { canceled: false, exePath, env: getAntigravitySwitcher().detectEnvironment() };
+    return { canceled: false, exePath, env: getCachedAntigravityEnv(true) };
   },
   antigravity_switch: async (args) => {
     const accountId = String(args?.accountId || "").trim();
@@ -4689,6 +4764,8 @@ const handlers = {
       forceClose: args?.forceClose !== false,
       launch: args?.launch !== false,
     });
+    invalidateEnvCache("antigravityEnv");
+    invalidateEnvCache("defaultChrome");
     if (window && !window.isDestroyed()) {
       try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
     }
@@ -4855,7 +4932,7 @@ const handlers = {
     url: args?.url || "https://www.browserscan.net/",
     openFloating: false,
   }),
-  running_profiles: async () => browser.runningProfiles(getStore().profilesRoot()),
+  running_profiles: async () => browser.runningProfilesAsync(getStore().profilesRoot()),
   open_data_dir: handleOpenDataDir,
   open_profile_dir: handleOpenProfileDir,
   clean_profile_cache: handleCleanProfileCache,

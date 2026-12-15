@@ -16,7 +16,7 @@
     <aside class="sidebar" aria-label="浏览账号">
       <div class="brand">
         <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
-        <span><strong>账号工作台 <span class="ver-pill" id="app-ver-pill">v0.12.0-beta.2</span></strong><small>Chrome · 本地隔离工作区</small></span>
+        <span><strong>账号工作台 <span class="ver-pill" id="app-ver-pill">v0.12.0</span></strong><small>Chrome · 本地隔离工作区</small></span>
       </div>
       <div class="mode-switch" role="tablist" aria-label="分类方式切换">
         <button type="button" class="mode-switch-btn is-active" data-cls-mode="sidebar" role="tab" aria-selected="true" title="左侧边栏直接点选分类">左侧分类</button>
@@ -470,6 +470,7 @@
         </div>
         <div id="batch-select-bar" class="batch-select-bar" hidden>
           <span id="batch-select-count" class="batch-select-count">已勾选 0 个账号</span>
+          <button type="button" class="mini-btn primary-mini" id="sel-select-all-filtered" hidden>全选全部筛选结果</button>
           <div class="batch-select-actions">
             <button type="button" class="mini-btn" id="sel-batch-auto-oauth">后台自动授权</button>
             <button type="button" class="mini-btn" id="sel-batch-auto-login">后台自动登录</button>
@@ -509,6 +510,25 @@
             </thead>
             <tbody id="account-list"></tbody>
           </table>
+        </div>
+        <div id="pagination-bar" class="pagination-bar" hidden>
+          <span id="pg-info" class="pg-info">第 1 / 1 页</span>
+          <div class="pg-controls">
+            <label class="pg-size-label">每页
+              <select id="pg-size" aria-label="每页显示条数">
+                <option value="50">50 条</option>
+                <option value="100" selected>100 条</option>
+                <option value="200">200 条</option>
+                <option value="500">500 条</option>
+                <option value="0">全部显示</option>
+              </select>
+            </label>
+            <button type="button" class="mini-btn" id="pg-first">首页</button>
+            <button type="button" class="mini-btn" id="pg-prev">‹ 上一页</button>
+            <span class="pg-jump-wrap">第 <input id="pg-jump" type="number" min="1" value="1" aria-label="跳转页码"> / <span id="pg-total">1</span> 页</span>
+            <button type="button" class="mini-btn" id="pg-next">下一页 ›</button>
+            <button type="button" class="mini-btn" id="pg-last">末页</button>
+          </div>
         </div>
         <div id="empty" class="empty" hidden>
           <div class="empty-symbol" aria-hidden="true">▤</div>

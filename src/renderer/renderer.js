@@ -55,6 +55,7 @@ const state = {
   customGroups: [],
   secretsMap: new Map(),
   proxyPool: [],
+  proxyPoolMap: new Map(),
   proxyUsedHosts: {},
   poolAgyFilter: "all",
   fivesim: null,
@@ -88,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.11.0",
+  appVersion: "0.12.0",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -126,6 +127,17 @@ const state = {
   usage: null,
   query: "",
   listFilter: null,
+  page: 1,
+  pageSize: (() => {
+    try {
+      const raw = localStorage.getItem("caw.pageSize");
+      if (raw === null || raw === "") return 100;
+      const v = Number(raw);
+      return [0, 50, 100, 200, 500].includes(v) ? v : 100;
+    } catch { return 100; }
+  })(),
+  lastFiltered: [],
+  lastPageSlice: [],
   editing: null,
   opening: new Set(),
   closing: new Set(),
@@ -732,11 +744,12 @@ function matchesView(account) {
 
 function findPoolEntry(proxyId) {
   if (!proxyId) return null;
-  return state.proxyPool.find((p) => p.id === proxyId) || null;
+  return state.proxyPoolMap.get(proxyId) || null;
 }
 
 function matchesQuery(account) {
   const query = queryText(state.query);
+  if (!query) return true;
   const sec = state.secretsMap.get(account.id);
   const poolEntry = findPoolEntry(account.proxyId);
   const vRound = resolveVerifyRound(account);
@@ -762,7 +775,7 @@ function matchesQuery(account) {
     verifySearchTokens,
   ];
   const haystack = queryText(fields.join(" "));
-  return !query || query.split(/\s+/).every((term) => haystack.includes(term));
+  return query.split(/\s+/).every((term) => haystack.includes(term));
 }
 
 function matchesFilters(account) {
@@ -1098,6 +1111,7 @@ function setClassificationMode(mode, persist = true) {
 
 function setView(view, tagOrGroup = "") {
   state.view = view;
+  state.page = 1;
   if (view === "tag") {
     state.tag = tagOrGroup;
     state.customGroup = "";
@@ -1118,21 +1132,63 @@ function setView(view, tagOrGroup = "") {
 
 function renderNavigation() {
   const totalCount = state.accounts.length;
-  const verifiedCount = state.accounts.filter((a) => a.antigravityState === "available").length;
-  const rtCount = state.accounts.filter((a) => rtPanel.isAuthorized(a.id)).length;
   const runningCount = state.runtimeAvailable ? state.running.size : 0;
-  const unverifiedSmsCount = state.accounts.filter(isUnverifiedSms).length;
-  const unverifiedFaceCount = state.accounts.filter(isUnverifiedFace).length;
-  const unverifiedQrCount = state.accounts.filter(isUnverifiedQrOnly).length;
-  const reviewCount = state.accounts.filter(needsReview).length;
-  const bannedCount = state.accounts.filter((a) => a.antigravityState === "restricted").length;
-  const paymentHasCount = state.accounts.filter((a) => a.paymentProfileStatus === "has_profile").length;
-  const paymentNoneCount = state.accounts.filter((a) => a.paymentProfileStatus === "no_profile").length;
-  const familyMgrCount = state.accounts.filter((a) => a.familyRole === "manager").length;
-  const familyMemCount = state.accounts.filter((a) => a.familyRole === "member").length;
-  const ultraCount = state.accounts.filter(isTierUltra).length;
-  const proCount = state.accounts.filter(isTierPro).length;
-  const freeCount = state.accounts.filter((a) => !isTierUltra(a) && !isTierPro(a)).length;
+  let verifiedCount = 0;
+  let rtCount = 0;
+  let unverifiedSmsCount = 0;
+  let unverifiedFaceCount = 0;
+  let unverifiedQrCount = 0;
+  let reviewCount = 0;
+  let bannedCount = 0;
+  let paymentHasCount = 0;
+  let paymentNoneCount = 0;
+  let familyMgrCount = 0;
+  let familyMemCount = 0;
+  let ultraCount = 0;
+  let proCount = 0;
+  let freeCount = 0;
+  let proxyCount = 0;
+  let totpCount = 0;
+  let staleCount = 0;
+  let agWaitCount = 0;
+  const grpCounts = new Map();
+  let ungroupedCount = 0;
+  const tags = new Map();
+
+  for (const a of state.accounts) {
+    if (a.antigravityState === "available") verifiedCount += 1;
+    else if (a.antigravityState === "needs_verification") agWaitCount += 1;
+    else if (a.antigravityState === "restricted") bannedCount += 1;
+
+    if (rtPanel.isAuthorized(a.id)) rtCount += 1;
+    if (isUnverifiedSms(a)) unverifiedSmsCount += 1;
+    if (isUnverifiedFace(a)) unverifiedFaceCount += 1;
+    if (isUnverifiedQrOnly(a)) unverifiedQrCount += 1;
+    if (needsReview(a)) reviewCount += 1;
+
+    if (a.paymentProfileStatus === "has_profile") paymentHasCount += 1;
+    else if (a.paymentProfileStatus === "no_profile") paymentNoneCount += 1;
+
+    if (a.familyRole === "manager") familyMgrCount += 1;
+    else if (a.familyRole === "member") familyMemCount += 1;
+
+    if (isTierUltra(a)) ultraCount += 1;
+    else if (isTierPro(a)) proCount += 1;
+    else freeCount += 1;
+
+    if (a.networkMode === "proxy") proxyCount += 1;
+    if (state.secretsMap.get(a.id)?.hasTotp) totpCount += 1;
+    if (!state.running.has(a.id)) {
+      const age = daysSince(a.lastOpenedAt);
+      if (age != null && age >= 7) staleCount += 1;
+    }
+
+    const g = String(a.accountGroup || "").trim();
+    if (!g) ungroupedCount += 1;
+    else grpCounts.set(g, (grpCounts.get(g) || 0) + 1);
+
+    for (const tag of a.tags) tags.set(tag, (tags.get(tag) || 0) + 1);
+  }
 
   const setCount = (id, val, rawNum = val) => {
     const el = byId(id);
@@ -1172,17 +1228,8 @@ function renderNavigation() {
   }
 
   // KPI 顶部概览卡
-  const proxyCount = state.accounts.filter((a) => a.networkMode === "proxy").length;
-  const totpCount = state.accounts.filter((a) => state.secretsMap.get(a.id)?.hasTotp).length;
-  const staleCount = state.accounts.filter((a) => {
-    if (state.running.has(a.id)) return false;
-    const age = daysSince(a.lastOpenedAt);
-    return age != null && age >= 7;
-  }).length;
   const unauthCount = Math.max(0, totalCount - rtCount);
-
-  const agOkCount = state.accounts.filter((a) => a.antigravityState === "available").length;
-  const agWaitCount = state.accounts.filter((a) => a.antigravityState === "needs_verification").length;
+  const agOkCount = verifiedCount;
   const okPct = totalCount > 0 ? Math.round((agOkCount / totalCount) * 100) : 0;
 
   byId("kpi-total").textContent = totalCount;
@@ -1240,13 +1287,6 @@ function renderNavigation() {
   const cgList = byId("custom-group-list");
   if (cgList) {
     cgList.replaceChildren();
-    const grpCounts = new Map();
-    let ungroupedCount = 0;
-    for (const acc of state.accounts) {
-      const g = String(acc.accountGroup || "").trim();
-      if (!g) ungroupedCount += 1;
-      else grpCounts.set(g, (grpCounts.get(g) || 0) + 1);
-    }
     if (state.customGroups.length === 0) {
       cgList.append(node("p", "暂无分组，点上方 ＋ 新建", "tag-message"));
     } else {
@@ -1292,10 +1332,6 @@ function renderNavigation() {
     }
   }
 
-  const tags = new Map();
-  for (const account of state.accounts) {
-    for (const tag of account.tags) tags.set(tag, (tags.get(tag) || 0) + 1);
-  }
   const tagList = byId("tag-list");
   tagList.replaceChildren();
   if (tags.size === 0) tagList.append(node("p", "暂无标签", "tag-message"));
@@ -1334,6 +1370,7 @@ function remainingSeconds(period = 30) {
 }
 
 function updateRowTotpCountdowns() {
+  if (document.hidden) return;
   for (const el of document.querySelectorAll(".totp-copy-pill")) {
     if (el.classList.contains("is-copied")) continue;
     const rem = remainingSeconds(el.dataset.period);
@@ -1746,18 +1783,38 @@ async function runBatchProbe() {
   }
 }
 
-function updateBatchSelectBar(filteredList) {
+function updateBatchSelectBar(filteredList, pageSlice) {
   const bar = byId("batch-select-bar");
   const count = state.selected.size;
   bar.hidden = count === 0;
   byId("batch-select-count").textContent = `已勾选 ${count} 个账号`;
 
+  const allFiltered = filteredList || state.lastFiltered || filteredAccounts();
+  const visible = pageSlice || state.lastPageSlice || allFiltered;
+
   const selectAll = byId("select-all-rows");
   if (selectAll) {
-    const visible = filteredList || filteredAccounts();
-    const visibleSelected = visible.filter((a) => state.selected.has(a.id)).length;
+    let visibleSelected = 0;
+    for (const a of visible) {
+      if (state.selected.has(a.id)) visibleSelected += 1;
+    }
     selectAll.checked = visible.length > 0 && visibleSelected === visible.length;
     selectAll.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+  }
+
+  const selAllBtn = byId("sel-select-all-filtered");
+  if (selAllBtn) {
+    if (count > 0 && allFiltered.length > visible.length) {
+      let filteredSelected = 0;
+      for (const a of allFiltered) {
+        if (state.selected.has(a.id)) filteredSelected += 1;
+      }
+      const needShow = filteredSelected < allFiltered.length;
+      selAllBtn.hidden = !needShow;
+      if (needShow) selAllBtn.textContent = `全选全部筛选结果 (${allFiltered.length})`;
+    } else {
+      selAllBtn.hidden = true;
+    }
   }
 }
 
@@ -1776,7 +1833,7 @@ function appendAccount(row, account) {
     ev.stopPropagation();
     const wantChecked = cb.checked;
     if (ev.shiftKey && state.lastSelectedId && state.lastSelectedId !== account.id) {
-      const visible = filteredAccounts();
+      const visible = state.lastFiltered?.length ? state.lastFiltered : filteredAccounts();
       const idxA = visible.findIndex((a) => a.id === state.lastSelectedId);
       const idxB = visible.findIndex((a) => a.id === account.id);
       if (idxA !== -1 && idxB !== -1) {
@@ -1789,7 +1846,7 @@ function appendAccount(row, account) {
         }
         state.lastSelectedId = account.id;
         syncVisibleRowCheckboxes();
-        updateBatchSelectBar(visible);
+        updateBatchSelectBar(visible, state.lastPageSlice);
         return;
       }
     }
@@ -1797,7 +1854,7 @@ function appendAccount(row, account) {
     else state.selected.delete(account.id);
     state.lastSelectedId = account.id;
     row.classList.toggle("is-selected", wantChecked);
-    updateBatchSelectBar();
+    updateBatchSelectBar(state.lastFiltered, state.lastPageSlice);
   });
   checkTd.append(cb);
   row.addEventListener("contextmenu", (ev) => {
@@ -2370,6 +2427,37 @@ function appendAccount(row, account) {
   row.append(checkTd, identity, service, network, browserCol, quotaCol, actions);
 }
 
+function renderPaginationBar(totalItems, totalPages, pageStart, pageEnd, modeLabel = "账号") {
+  const bar = byId("pagination-bar");
+  if (!bar) return;
+  const shouldShow = totalItems > 0 && (totalItems > 50 || state.pageSize === 0 || totalPages > 1);
+  bar.hidden = !shouldShow;
+  if (!shouldShow) return;
+
+  const info = byId("pg-info");
+  if (info) {
+    info.textContent = state.pageSize === 0
+      ? `显示全部 ${totalItems} 个${modeLabel}`
+      : `显示 ${pageStart + 1}–${pageEnd} / 共 ${totalItems} 个${modeLabel}`;
+  }
+  const sizeSel = byId("pg-size");
+  if (sizeSel) sizeSel.value = String(state.pageSize);
+  const jump = byId("pg-jump");
+  if (jump) {
+    jump.value = String(state.page);
+    jump.max = String(totalPages);
+    jump.disabled = totalPages <= 1;
+  }
+  const totalEl = byId("pg-total");
+  if (totalEl) totalEl.textContent = String(totalPages);
+  const atFirst = state.page <= 1;
+  const atLast = state.page >= totalPages;
+  if (byId("pg-first")) byId("pg-first").disabled = atFirst;
+  if (byId("pg-prev")) byId("pg-prev").disabled = atFirst;
+  if (byId("pg-next")) byId("pg-next").disabled = atLast;
+  if (byId("pg-last")) byId("pg-last").disabled = atLast;
+}
+
 function render() {
   if (!state.ready) return;
   renderNavigation();
@@ -2407,6 +2495,7 @@ function render() {
   const famToggle = byId("family-view-toggle");
   if (famToggle) famToggle.classList.toggle("is-active", state.familyView);
   const filtered = filteredAccounts();
+  state.lastFiltered = filtered;
   const runningNow = state.runtimeAvailable ? state.running.size : 0;
   byId("view-count").textContent = filtered.length + " 个账号"
     + (runningNow > 0 ? ` · ${runningNow} 窗口活跃` : "")
@@ -2415,6 +2504,7 @@ function render() {
 
   const list = byId("account-list");
   const rows = document.createDocumentFragment();
+  let pageSlice = [];
 
   if (state.familyView && filtered.length > 0) {
     const groupsMap = new Map();
@@ -2436,6 +2526,11 @@ function render() {
       }
     }
 
+    const totalInGroupMap = new Map();
+    for (const a of state.accounts) {
+      if (a.familyGroupId) totalInGroupMap.set(a.familyGroupId, (totalInGroupMap.get(a.familyGroupId) || 0) + 1);
+    }
+
     const sortedGroups = [...groupsMap.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
     for (const grp of sortedGroups) {
       grp.members.sort((a, b) => {
@@ -2447,7 +2542,7 @@ function render() {
         return a.email.localeCompare(b.email);
       });
       const collapsed = state.collapsedFamilyGroups.has(grp.id);
-      const totalInGroup = state.accounts.filter((a) => a.familyGroupId === grp.id).length;
+      const totalInGroup = totalInGroupMap.get(grp.id) || 0;
       const remSlots = Math.max(0, 6 - totalInGroup);
 
       const headerTr = node("tr", "", "family-group-row");
@@ -2498,6 +2593,7 @@ function render() {
 
       if (!collapsed) {
         for (const account of grp.members) {
+          pageSlice.push(account);
           const row = node("tr");
           row.dataset.accountId = account.id;
           appendAccount(row, account);
@@ -2528,24 +2624,47 @@ function render() {
       headerTr.append(td);
       rows.append(headerTr);
       if (!collapsed) {
-        for (const account of ungrouped) {
+        const ps = state.pageSize > 0 ? state.pageSize : Math.max(1, ungrouped.length);
+        const totalPages = Math.max(1, Math.ceil(ungrouped.length / ps));
+        if (state.page > totalPages) state.page = totalPages;
+        if (state.page < 1) state.page = 1;
+        const start = (state.page - 1) * ps;
+        const end = Math.min(ungrouped.length, start + ps);
+        const ugSlice = state.pageSize > 0 ? ungrouped.slice(start, end) : ungrouped;
+        for (const account of ugSlice) {
+          pageSlice.push(account);
           const row = node("tr");
           row.dataset.accountId = account.id;
           appendAccount(row, account);
           rows.append(row);
         }
+        renderPaginationBar(ungrouped.length, totalPages, start, end, "未分组账号");
+      } else {
+        renderPaginationBar(0, 1, 0, 0, "未分组账号");
       }
+    } else {
+      renderPaginationBar(0, 1, 0, 0, "账号");
     }
   } else {
-    for (const account of filtered) {
+    const total = filtered.length;
+    const ps = state.pageSize > 0 ? state.pageSize : Math.max(1, total);
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    if (state.page > totalPages) state.page = totalPages;
+    if (state.page < 1) state.page = 1;
+    const start = (state.page - 1) * ps;
+    const end = Math.min(total, start + ps);
+    pageSlice = state.pageSize > 0 ? filtered.slice(start, end) : filtered;
+    for (const account of pageSlice) {
       const row = node("tr");
       row.dataset.accountId = account.id;
       appendAccount(row, account);
       rows.append(row);
     }
+    renderPaginationBar(total, totalPages, start, end, "账号");
   }
+  state.lastPageSlice = pageSlice;
   list.replaceChildren(rows);
-  updateBatchSelectBar(filtered);
+  updateBatchSelectBar(filtered, pageSlice);
 
   const empty = filtered.length === 0;
   byId("empty").hidden = !empty;
@@ -2560,7 +2679,27 @@ function render() {
   }
 }
 
-async function loadWorkspace() {
+let _loadWorkspaceInFlight = null;
+let _loadWorkspaceQueued = null;
+function loadWorkspace() {
+  if (!_loadWorkspaceInFlight) {
+    _loadWorkspaceInFlight = loadWorkspaceCore().finally(() => {
+      _loadWorkspaceInFlight = null;
+    });
+    return _loadWorkspaceInFlight;
+  }
+  if (!_loadWorkspaceQueued) {
+    _loadWorkspaceQueued = _loadWorkspaceInFlight
+      .catch(() => {})
+      .then(() => {
+        _loadWorkspaceQueued = null;
+        return loadWorkspace();
+      });
+  }
+  return _loadWorkspaceQueued;
+}
+
+async function loadWorkspaceCore() {
   const data = await invoke("workspace_data", { day: window.usagePanel.dayRange() });
   state.accounts = data.accounts;
   state.customGroups = Array.isArray(data.customGroups) ? data.customGroups : [];
@@ -2581,10 +2720,12 @@ async function loadWorkspace() {
     } catch { /* ignore */ }
   }
   state.proxyPool = data.proxyPool || [];
+  state.proxyPoolMap.clear();
+  for (const p of state.proxyPool) state.proxyPoolMap.set(p.id, p);
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.0-beta.1";
+  state.appVersion = data.appVersion || "0.12.0";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
@@ -3348,6 +3489,7 @@ function downloadTemplate(usage = false) {
 }
 
 function clearFilters() {
+  state.page = 1;
   state.query = "";
   state.listFilter = null;
   state.region = "";
@@ -5094,40 +5236,49 @@ byId("search").addEventListener("input", (event) => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   if (!val) {
     state.query = "";
+    state.page = 1;
     render();
     return;
   }
   searchDebounceTimer = setTimeout(() => {
     state.query = val;
+    state.page = 1;
     render();
   }, 150);
 });
 byId("region-filter").addEventListener("change", (event) => {
   state.region = event.target.value;
+  state.page = 1;
   render();
 });
 byId("status-filter").addEventListener("change", (event) => {
   state.statusFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("payment-filter")?.addEventListener("change", (event) => {
   state.paymentFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("subscription-filter").addEventListener("change", (event) => {
   state.subscriptionFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("family-role-filter")?.addEventListener("change", (event) => {
   state.familyRoleFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("custom-group-filter")?.addEventListener("change", (event) => {
   state.customGroupFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("tag-filter").addEventListener("change", (event) => {
   state.tagFilter = event.target.value;
+  state.page = 1;
   render();
 });
 byId("reset-filters-btn")?.addEventListener("click", clearFilters);
@@ -5136,10 +5287,12 @@ for (const mBtn of document.querySelectorAll(".mode-switch-btn")) {
 }
 byId("notes-only-filter").addEventListener("change", (event) => {
   state.notesOnly = event.target.checked;
+  state.page = 1;
   render();
 });
 byId("family-view-toggle").addEventListener("click", () => {
   state.familyView = !state.familyView;
+  state.page = 1;
   render();
 });
 byId("scan-blockers-btn").addEventListener("click", async () => {
@@ -5195,22 +5348,68 @@ byId("auto-quota-now-btn").addEventListener("click", async () => {
 });
 byId("expiry-filter").addEventListener("change", (event) => {
   state.expiry = event.target.value;
+  state.page = 1;
   render();
 });
 byId("sort-select").value = state.sort;
 byId("sort-select").addEventListener("change", (event) => {
   state.sort = event.target.value;
+  state.page = 1;
   try { localStorage.setItem("caw.sort", state.sort); } catch { /* ignore */ }
   syncSortHeaderIndicators();
   render();
 });
 byId("select-all-rows").addEventListener("change", (event) => {
   const checked = event.target.checked;
-  for (const acc of filteredAccounts()) {
+  const pageList = state.lastPageSlice?.length ? state.lastPageSlice : filteredAccounts();
+  for (const acc of pageList) {
     if (checked) state.selected.add(acc.id);
     else state.selected.delete(acc.id);
   }
+  if (state.familyView) render();
+  else {
+    syncVisibleRowCheckboxes();
+    updateBatchSelectBar(state.lastFiltered, pageList);
+  }
+});
+byId("sel-select-all-filtered")?.addEventListener("click", () => {
+  const allList = state.lastFiltered?.length ? state.lastFiltered : filteredAccounts();
+  for (const acc of allList) state.selected.add(acc.id);
+  if (state.familyView) render();
+  else {
+    syncVisibleRowCheckboxes();
+    updateBatchSelectBar(allList, state.lastPageSlice);
+  }
+  message(`已全选当前筛选结果的全部 ${allList.length} 个账号。`);
+});
+function goToPage(nextPage) {
+  const totalPages = Math.max(1, Number(byId("pg-total")?.textContent) || 1);
+  const clamped = Math.min(totalPages, Math.max(1, Math.floor(Number(nextPage) || 1)));
+  if (clamped === state.page) return;
+  state.page = clamped;
   render();
+  const scroller = byId("table-scroll");
+  if (scroller) scroller.scrollTop = 0;
+}
+byId("pg-size")?.addEventListener("change", (event) => {
+  const v = Number(event.target.value);
+  state.pageSize = [0, 50, 100, 200, 500].includes(v) ? v : 100;
+  state.page = 1;
+  try { localStorage.setItem("caw.pageSize", String(state.pageSize)); } catch { /* ignore */ }
+  render();
+  const scroller = byId("table-scroll");
+  if (scroller) scroller.scrollTop = 0;
+});
+byId("pg-first")?.addEventListener("click", () => goToPage(1));
+byId("pg-prev")?.addEventListener("click", () => goToPage(state.page - 1));
+byId("pg-next")?.addEventListener("click", () => goToPage(state.page + 1));
+byId("pg-last")?.addEventListener("click", () => goToPage(Number(byId("pg-total")?.textContent) || 1));
+byId("pg-jump")?.addEventListener("change", (event) => goToPage(event.target.value));
+byId("pg-jump")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    goToPage(event.target.value);
+  }
 });
 byId("sel-batch-auto-oauth").addEventListener("click", () => openAutoOAuthDialog("selected_unauth", { mode: "oauth" }));
 byId("sel-batch-auto-login")?.addEventListener("click", () => openAutoLoginDialog(null, "", "selected_all"));
@@ -5239,7 +5438,11 @@ byId("sel-batch-export").addEventListener("click", () => openExportDialog("selec
 byId("sel-batch-delete")?.addEventListener("click", openBatchDeleteDialog);
 byId("sel-clear").addEventListener("click", () => {
   state.selected.clear();
-  render();
+  if (state.familyView) render();
+  else {
+    syncVisibleRowCheckboxes();
+    updateBatchSelectBar(state.lastFiltered, state.lastPageSlice);
+  }
 });
 byId("new-custom-group-btn")?.addEventListener("click", () => openCustomGroupDialog({ mode: "create" }));
 byId("bd-close")?.addEventListener("click", () => batchDeleteDialog.close());
@@ -7869,6 +8072,7 @@ for (const btn of document.querySelectorAll(".th-sort-btn")) {
     if (!list) return;
     const idx = list.indexOf(state.sort);
     state.sort = list[(idx + 1) % list.length];
+    state.page = 1;
     byId("sort-select").value = state.sort;
     try { localStorage.setItem("caw.sort", state.sort); } catch { /* ignore */ }
     syncSortHeaderIndicators();
@@ -8181,6 +8385,7 @@ document.addEventListener("keydown", (event) => {
     }
     if (state.query) {
       state.query = "";
+      state.page = 1;
       byId("search").value = "";
       render();
       return;
@@ -8196,10 +8401,15 @@ applyDensityUi();
 applyHiddenColumnsUi();
 syncSortHeaderIndicators();
 
+let _wsRefreshTimer = null;
 if (window.accountWorkspace.onWorkspaceRefresh) {
   window.accountWorkspace.onWorkspaceRefresh(() => {
-    loadWorkspace().catch(() => {});
-    refreshRunning();
+    if (_wsRefreshTimer) clearTimeout(_wsRefreshTimer);
+    _wsRefreshTimer = setTimeout(() => {
+      _wsRefreshTimer = null;
+      loadWorkspace().catch(() => {});
+      refreshRunning();
+    }, 350);
   });
 }
 if (window.accountWorkspace.onOpenFiveSim) {
@@ -8221,11 +8431,12 @@ loadWorkspace()
     }
     setInterval(updateRowTotpCountdowns, 1000);
     setInterval(() => {
+      if (document.hidden) return;
       refreshRunning();
       if (state.usage.localDate !== window.usagePanel.dayRange().date) {
         loadWorkspace().catch((error) => message(String(error), true));
       }
-    }, 3500);
+    }, 5000);
   })
   .catch((error) => message("无法加载账号工作台： " + String(error), true));
 
@@ -9357,6 +9568,7 @@ byId("lf-banner-copy-unmatched")?.addEventListener("click", () => {
 byId("lf-banner-edit")?.addEventListener("click", () => openListFilterDialog());
 byId("lf-banner-clear")?.addEventListener("click", () => {
   state.listFilter = null;
+  state.page = 1;
   render();
   message("已退出批量名单筛选。");
 });

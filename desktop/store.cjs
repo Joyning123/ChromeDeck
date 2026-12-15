@@ -609,6 +609,17 @@ function createStore(directory) {
       source TEXT NOT NULL,
       PRIMARY KEY (account_id, quota_group, observed_at)
     );
+    CREATE TABLE IF NOT EXISTS latest_quotas (
+      account_id TEXT NOT NULL REFERENCES accounts(id),
+      quota_group TEXT COLLATE NOCASE NOT NULL,
+      observed_at TEXT NOT NULL,
+      five_percent REAL,
+      five_reset TEXT,
+      week_percent REAL,
+      week_reset TEXT,
+      source TEXT NOT NULL,
+      PRIMARY KEY (account_id, quota_group)
+    );
     CREATE TABLE IF NOT EXISTS token_records (
       account_id TEXT NOT NULL REFERENCES accounts(id),
       record_id TEXT NOT NULL,
@@ -662,6 +673,7 @@ function createStore(directory) {
   const stmtUpdateAccount = db.prepare("UPDATE accounts SET email = ?, fields = ? WHERE id = ?");
   const stmtRecordLaunch = db.prepare("UPDATE accounts SET last_opened_at = ? WHERE id = ?");
   const stmtDeleteQuotas = db.prepare("DELETE FROM quota_snapshots WHERE account_id = ?");
+  const stmtDeleteLatestQuotas = db.prepare("DELETE FROM latest_quotas WHERE account_id = ?");
   const stmtDeleteTokens = db.prepare("DELETE FROM token_records WHERE account_id = ?");
   const stmtDeleteAccount = db.prepare("DELETE FROM accounts WHERE id = ?");
 
@@ -676,6 +688,29 @@ function createStore(directory) {
        OR source IS NOT excluded.source
   `);
 
+  const stmtUpsertLatestQuota = db.prepare(`
+    INSERT INTO latest_quotas (account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(account_id, quota_group) DO UPDATE SET
+      observed_at=excluded.observed_at,
+      five_percent=excluded.five_percent, five_reset=excluded.five_reset,
+      week_percent=excluded.week_percent, week_reset=excluded.week_reset,
+      source=excluded.source
+    WHERE excluded.observed_at >= latest_quotas.observed_at
+  `);
+
+  // 每账号每模型组仅保留最近 30 条快照，彻底杜绝自动刷额导致 SQLite 无限膨胀
+  const QUOTA_HISTORY_KEEP = 30;
+  const stmtPruneQuotaGroup = db.prepare(`
+    DELETE FROM quota_snapshots
+    WHERE account_id = ? AND quota_group = ? AND observed_at < (
+      SELECT observed_at FROM quota_snapshots
+      WHERE account_id = ? AND quota_group = ?
+      ORDER BY observed_at DESC
+      LIMIT 1 OFFSET ${QUOTA_HISTORY_KEEP - 1}
+    )
+  `);
+
   const stmtUpsertToken = db.prepare(`
     INSERT INTO token_records (account_id, record_id, observed_at, total, input, output, cached, thinking, source)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -688,12 +723,55 @@ function createStore(directory) {
 
   const stmtLatestQuotas = db.prepare(`
     SELECT account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source
-    FROM (
-      SELECT account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source,
-             row_number() OVER (PARTITION BY account_id, quota_group ORDER BY observed_at DESC) AS position
-      FROM quota_snapshots
-    ) WHERE position = 1 ORDER BY account_id, quota_group
+    FROM latest_quotas
+    ORDER BY account_id, quota_group
   `);
+
+  function syncLatestQuotasAndCompactIfNeeded() {
+    const latestCnt = db.prepare("SELECT COUNT(*) AS c FROM latest_quotas").get().c;
+    const snapCnt = db.prepare("SELECT COUNT(*) AS c FROM quota_snapshots").get().c;
+    if (snapCnt === 0) return { backfilled: 0, pruned: 0, vacuumed: false };
+
+    let backfilled = 0;
+    if (latestCnt === 0) {
+      withTx(() => {
+        const res = db.prepare(`
+          INSERT OR REPLACE INTO latest_quotas (account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source)
+          SELECT account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source
+          FROM (
+            SELECT account_id, quota_group, observed_at, five_percent, five_reset, week_percent, week_reset, source,
+                   row_number() OVER (PARTITION BY account_id, quota_group ORDER BY observed_at DESC) AS pos
+            FROM quota_snapshots
+          ) WHERE pos = 1
+        `).run();
+        backfilled = Number(res?.changes) || 0;
+      });
+    }
+
+    const effectiveLatest = latestCnt > 0 ? latestCnt : db.prepare("SELECT COUNT(*) AS c FROM latest_quotas").get().c;
+    let pruned = 0;
+    let vacuumed = false;
+    // 若历史快照超过每组 40 条（例如旧版自动刷额已累积数万~数十万行），一次性裁剪至每组最新 30 条并回收磁盘空间
+    if (effectiveLatest > 0 && snapCnt > effectiveLatest * (QUOTA_HISTORY_KEEP + 10)) {
+      const groups = db.prepare("SELECT account_id, quota_group FROM latest_quotas").all();
+      withTx(() => {
+        for (const g of groups) {
+          const r = stmtPruneQuotaGroup.run(g.account_id, g.quota_group, g.account_id, g.quota_group);
+          pruned += Number(r?.changes) || 0;
+        }
+      });
+      if (pruned > 5000) {
+        try {
+          db.exec("VACUUM");
+          vacuumed = true;
+        } catch { /* ignore if busy */ }
+      }
+    }
+    return { backfilled, pruned, vacuumed };
+  }
+
+  // 启动时幂等回填 latest_quotas 并在历史快照严重膨胀时自动瘦身
+  try { syncLatestQuotasAndCompactIfNeeded(); } catch { /* ignore */ }
 
   const stmtTokensInRange = db.prepare(
     "SELECT account_id, total FROM token_records WHERE observed_at >= ? AND observed_at < ?",
@@ -811,6 +889,7 @@ function createStore(directory) {
     return withTx(() => {
       const existing = hydrateAccount(stmtById.get(id));
       if (!existing) throw new Error("未找到该账号。");
+      stmtDeleteLatestQuotas.run(id);
       stmtDeleteQuotas.run(id);
       stmtDeleteTokens.run(id);
       stmtDeleteAccount.run(id);
@@ -910,6 +989,13 @@ function createStore(directory) {
         accountId, obs.group, obs.observedAt,
         obs.fivePercent, obs.fiveReset, obs.weekPercent, obs.weekReset, obs.source,
       );
+      stmtUpsertLatestQuota.run(
+        accountId, obs.group, obs.observedAt,
+        obs.fivePercent, obs.fiveReset, obs.weekPercent, obs.weekReset, obs.source,
+      );
+      if (info.changes > 0) {
+        stmtPruneQuotaGroup.run(accountId, obs.group, accountId, obs.group);
+      }
       return info.changes;
     }
     const info = stmtUpsertToken.run(
@@ -1114,6 +1200,7 @@ function createStore(directory) {
     usageDetails,
     usageOverview,
     backfillVerificationFromQuotas,
+    compactQuotaHistory: syncLatestQuotasAndCompactIfNeeded,
     close,
   };
 }

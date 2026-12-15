@@ -344,3 +344,109 @@ test("AGY 已用 IP 防复用: 主机级判重（跨端口拦截）、允许同�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("千号性能重构：store latest_quotas 物化表同步、防倒退、删除级联与历史快照自动裁剪", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { DatabaseSync } = require("node:sqlite");
+  const storeMod = require("./store.cjs");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "caw-perf-store-"));
+  let store = null;
+  try {
+    store = storeMod.createStore(tmpDir);
+    const acc = store.save({ email: "perf-alpha@gmail.com", name: "Perf Alpha" });
+    const acc2 = store.save({ email: "perf-beta@gmail.com", name: "Perf Beta" });
+
+    // 1. 写入 35 条递增时间的快照，验证 latest_quotas 指向最新一条，且 quota_snapshots 自动裁剪至 <= 30 条
+    for (let i = 1; i <= 35; i++) {
+      const mm = String(i).padStart(2, "0");
+      store.saveUsage(acc.id, {
+        kind: "quota",
+        group: "Claude / GPT",
+        observedAt: `2026-12-15T01:${mm}:00Z`,
+        fivePercent: 100 - i,
+        weekPercent: 100 - i,
+      });
+    }
+    const ov1 = store.usageOverview();
+    assert.equal(ov1.accounts[acc.id].quotas.length, 1);
+    assert.equal(ov1.accounts[acc.id].quotas[0].fivePercent, 65);
+    assert.equal(ov1.accounts[acc.id].quotas[0].observedAt, "2026-12-15T01:35:00Z");
+
+    const det1 = store.usageDetails(acc.id);
+    assert.equal(det1.quotas.length, 30);
+
+    // 2. 写入一条更旧时间的历史快照，不应覆盖 latest_quotas 中更新的读数
+    store.saveUsage(acc.id, {
+      kind: "quota",
+      group: "Claude / GPT",
+      observedAt: "2026-12-15T01:20:00Z",
+      fivePercent: 99,
+      weekPercent: 99,
+    });
+    const ov2 = store.usageOverview();
+    assert.equal(ov2.accounts[acc.id].quotas[0].fivePercent, 65);
+    assert.equal(ov2.accounts[acc.id].quotas[0].observedAt, "2026-12-15T01:35:00Z");
+
+    // 3. 删除账号同步清理 latest_quotas，避免脏残留
+    store.saveUsage(acc2.id, {
+      kind: "quota",
+      group: "Gemini",
+      observedAt: "2026-12-15T02:00:00Z",
+      weekPercent: 88,
+    });
+    assert.ok(store.usageOverview().accounts[acc2.id]);
+    store.deleteAccount(acc2.id);
+    assert.equal(store.usageOverview().accounts[acc2.id], undefined);
+    store.close();
+    store = null;
+
+    // 4. 模拟旧版膨胀数据库（清空 latest_quotas 并在 quota_snapshots 灌入 60 条历史行），重新打开 store 触发自动回填与裁剪
+    const rawDb = new DatabaseSync(path.join(tmpDir, "accounts.sqlite3"));
+    rawDb.exec("DELETE FROM latest_quotas");
+    const ins = rawDb.prepare(
+      "INSERT OR REPLACE INTO quota_snapshots (account_id, quota_group, observed_at, five_percent, week_percent, source) VALUES (?, ?, ?, ?, ?, 'api')",
+    );
+    for (let i = 1; i <= 60; i++) {
+      const hh = String(Math.floor(i / 60)).padStart(2, "0");
+      const mm = String(i % 60).padStart(2, "0");
+      ins.run(acc.id, "Gemini", `2026-12-14T${hh}:${mm}:00Z`, 50, i);
+    }
+    rawDb.close();
+
+    store = storeMod.createStore(tmpDir);
+    const ov3 = store.usageOverview();
+    const geminiQ = ov3.accounts[acc.id].quotas.find((q) => q.group === "Gemini");
+    assert.ok(geminiQ, "启动自动回填应恢复 Gemini 最新额度");
+    assert.equal(geminiQ.weekPercent, 60);
+
+    // 验证历史快照已被一次性瘦身至 <= 30 条/组
+    const verifyDb = new DatabaseSync(path.join(tmpDir, "accounts.sqlite3"));
+    const gemCount = verifyDb.prepare("SELECT COUNT(*) AS c FROM quota_snapshots WHERE account_id = ? AND quota_group = 'Gemini'").get(acc.id).c;
+    verifyDb.close();
+    assert.equal(gemCount, 30);
+  } finally {
+    if (store) try { store.close(); } catch { /* ignore */ }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("千号性能重构：browser.runningProfilesAsync 非阻塞扫描", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const browserMod = require("./browser.cjs");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "caw-perf-browser-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "11111111-1111-4111-8111-111111111111"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "22222222-2222-4222-8222-222222222222--shardx"), { recursive: true });
+    const res = await browserMod.runningProfilesAsync(tmpDir);
+    assert.ok(Array.isArray(res));
+    assert.equal(res.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
