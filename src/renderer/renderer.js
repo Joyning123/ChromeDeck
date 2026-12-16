@@ -89,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.2",
+  appVersion: "0.12.3",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -198,14 +198,14 @@ let batchBirthdayRunning = false;
 let batchBirthdayAbort = false;
 
 const THEME_CATALOG = [
-  { id: "cobalt", name: "Gemini 流光", modeLabel: "浅色", isDark: false, accent: "#2563eb", swatches: ["#f6f8fe", "#c4aeff", "#2563eb", "#7256f0"] },
-  { id: "jade", name: "青岚极光", modeLabel: "浅色", isDark: false, accent: "#0d7a6f", swatches: ["#f3faf7", "#70c6f8", "#0d7a6f", "#0e7490"] },
-  { id: "amber", name: "落日拿铁", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#faf6f0", "#f8b872", "#b45309", "#b83929"] },
-  { id: "iris", name: "星云鸢尾", modeLabel: "浅色", isDark: false, accent: "#6346b8", swatches: ["#f6f4fd", "#a88cff", "#6346b8", "#8d42be"] },
-  { id: "rose", name: "朝霞樱雾", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#fcf6f8", "#f6a2ce", "#b4234e", "#9c2b82"] },
-  { id: "obsidian", name: "Gemini 极夜", modeLabel: "深色", isDark: true, accent: "#9cc2ff", swatches: ["#0e1017", "#1c1f2b", "#98c1ff", "#b8b8ff"] },
-  { id: "aurora", name: "北极星幕", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#0d0f1b", "#1c1f33", "#a5b4fc", "#c4b5fd"] },
-  { id: "nordic", name: "松林微光", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#0c1417", "#19262b", "#5eead4", "#7dd3fc"] },
+  { id: "cobalt", name: "温润白卡", modeLabel: "浅色", isDark: false, accent: "#1d4ed8", swatches: ["#f2f3f6", "#ffffff", "#1d4ed8", "#16a34a"] },
+  { id: "jade", name: "青岚白卡", modeLabel: "浅色", isDark: false, accent: "#0f766e", swatches: ["#f1f5f3", "#ffffff", "#0f766e", "#0ea5e9"] },
+  { id: "amber", name: "拿铁暖卡", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#f5f2ec", "#fffefb", "#b45309", "#16a34a"] },
+  { id: "iris", name: "鸢尾白卡", modeLabel: "浅色", isDark: false, accent: "#5b3ec2", swatches: ["#f3f2f8", "#ffffff", "#5b3ec2", "#2563eb"] },
+  { id: "rose", name: "樱雾白卡", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#f7f2f4", "#ffffff", "#b4234e", "#6346b8"] },
+  { id: "obsidian", name: "精密暗夜", modeLabel: "深色", isDark: true, accent: "#f4f5f8", swatches: ["#0b0d12", "#12151d", "#f4f5f8", "#34d399"] },
+  { id: "aurora", name: "星幕暗夜", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#0d0f1b", "#141726", "#a5b4fc", "#34d399"] },
+  { id: "nordic", name: "松林暗夜", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#0c1417", "#121c20", "#5eead4", "#7dd3fc"] },
 ];
 const THEME_BY_ID = new Map(THEME_CATALOG.map((t) => [t.id, t]));
 
@@ -1313,28 +1313,43 @@ function renderNavigation() {
     else item.removeAttribute("aria-current");
   }
 
-  // 顶栏内联极简指标摘要
+  // Apple Bento 4 格超薄指标卡片
   const unauthCount = Math.max(0, totalCount - rtCount);
   const agOkCount = verifiedCount;
   const okPct = totalCount > 0 ? Math.round((agOkCount / totalCount) * 100) : 0;
 
-  if (byId("kpi-total")) byId("kpi-total").textContent = String(totalCount);
+  if (byId("kpi-total")) byId("kpi-total").textContent = totalCount.toLocaleString("en-US");
   const totalChip = byId("kpi-total-chip");
   if (totalChip) {
     const tierParts = [];
     if (ultraCount > 0) tierParts.push(`Ultra ${ultraCount}`);
     if (proCount > 0) tierParts.push(`Pro ${proCount}`);
-    totalChip.textContent = tierParts.length ? `(${tierParts.join(" · ")})` : "";
+    totalChip.textContent = tierParts.join(" · ");
   }
-  if (byId("kpi-rt")) byId("kpi-rt").textContent = String(rtCount);
+  const proxySub = byId("kpi-proxy-sub");
+  if (proxySub) {
+    proxySub.textContent = state.proxyPool.length > 0 ? `${state.proxyPool.length} 个代理节点` : "独立隔离 Profile";
+  }
+  if (byId("kpi-rt")) byId("kpi-rt").textContent = rtCount.toLocaleString("en-US");
   const rtChip = byId("kpi-rt-chip");
-  if (rtChip) rtChip.textContent = totalCount > 0 ? `${okPct}%可用` : "";
+  if (rtChip) rtChip.textContent = totalCount > 0 ? `${okPct}% 实测可用` : "";
+  const verSub = byId("kpi-verified-sub");
+  if (verSub) verSub.textContent = `已验证 ${verifiedCount}`;
   if (byId("kpi-running")) byId("kpi-running").textContent = state.runtimeAvailable ? String(runningCount) : "—";
   const liveDot = byId("live-running-dot");
   if (liveDot) liveDot.classList.toggle("is-idle", runningCount === 0);
-  if (byId("kpi-review")) byId("kpi-review").textContent = String(reviewCount);
+  const runStatus = byId("kpi-running-status");
+  if (runStatus) {
+    runStatus.textContent = runningCount > 0 ? "运行中" : "待命";
+    runStatus.classList.toggle("is-ok", runningCount > 0);
+  }
+  const engSub = byId("kpi-engine-sub");
+  if (engSub) {
+    engSub.textContent = state.shardxRuntime?.available ? "ShardX 指纹 158" : "独立隔离 Chrome";
+  }
+  if (byId("kpi-review")) byId("kpi-review").textContent = reviewCount.toLocaleString("en-US");
 
-  for (const card of document.querySelectorAll(".metric-pill[data-kpi-view]")) {
+  for (const card of document.querySelectorAll(".bento-card[data-kpi-view]")) {
     card.classList.toggle("is-active", card.dataset.kpiView === state.view);
   }
 
@@ -2046,17 +2061,23 @@ function appendAccount(row, account) {
     openRowContextMenu(ev.clientX, ev.clientY, account);
   });
 
-  // 2. 账号与凭证列（清爽 2 行，无外框铁条）
+  // 2. 账号与凭证列（极致降噪严格 2 行：无彩虹圆点、备注同行轻折叠）
   const identity = node("td");
   const titleLine = node("div", "", "account-title-row");
-  const dot = node("span", "", "profile-dot");
-  dot.style.backgroundColor = pickColor(account);
-  dot.title = "窗口区分色";
   const primaryTitle = node("span", account.name || account.email, "cell-primary account-email-title");
   primaryTitle.title = account.email;
-  titleLine.append(dot, primaryTitle);
+  titleLine.append(primaryTitle);
   if (running) {
     titleLine.append(node("span", "运行中", "running-tag"));
+  }
+  if (account.notes) {
+    const noteChip = node("span", "· " + account.notes, "inline-note-chip is-editable");
+    noteChip.title = account.notes + "\n（双击原地快速编辑备注）";
+    noteChip.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      startInlineNoteEdit(noteChip, account);
+    });
+    titleLine.append(noteChip);
   }
   const copyBtn = button("复制", "copy-chip", (e) => {
     e.stopPropagation();
@@ -2072,7 +2093,7 @@ function appendAccount(row, account) {
     identity.append(subEmail);
   }
 
-  // 超轻量无框凭证条（高频密码/RT/2FA/全套常驻，辅邮/+RT 悬停渐现）
+  // 超轻量无框凭证条（高频密码/RT/2FA/全套常驻，辅邮/+RT/+备注 悬停渐现）
   const credStrip = node("div", "", "cred-strip");
   const hasRt = rtPanel.hasToken(account.id);
   if (sec?.hasPassword) {
@@ -2129,24 +2150,15 @@ function appendAccount(row, account) {
     recBtn.title = "复制辅助邮箱：" + account.recoveryEmail;
     credStrip.append(recBtn);
   }
-  identity.append(credStrip);
-
-  if (account.notes) {
-    const note = node("div", account.notes, "note inline-note is-editable");
-    note.title = account.notes + "\n（双击原地快速编辑备注）";
-    note.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startInlineNoteEdit(note, account);
-    });
-    identity.append(note);
-  } else {
-    const addNoteBtn = button("+ 备注", "inline-note-add", (e) => {
+  if (!account.notes) {
+    const addNoteBtn = button("+ 备注", "cred-btn cred-secondary inline-note-add", (e) => {
       e.stopPropagation();
       startInlineNoteEdit(addNoteBtn, account);
     });
     addNoteBtn.title = "原地添加备注（Enter 保存 / Esc 取消）";
-    identity.append(addNoteBtn);
+    credStrip.append(addNoteBtn);
   }
+  identity.append(credStrip);
 
   // 3. 状态与属性列（严格 1 主状态点 + 无框纯文字元信息）
   const service = node("td");
@@ -2371,7 +2383,8 @@ function appendAccount(row, account) {
   pBox.title = proxyTipParts.join(" · ");
   const pTop = node("div", "", "proxy-top");
   const pName = node("span", "", "proxy-name");
-  pName.append(node("span", "", "proxy-dot"), node("span", proxyTitleText));
+  if (cardTone === "is-warn") pName.append(node("span", "", "proxy-dot"));
+  pName.append(node("span", proxyTitleText));
   pTop.append(pName);
 
   if (account.networkMode === "proxy") {
@@ -2386,7 +2399,7 @@ function appendAccount(row, account) {
         (usedRec.accountId && usedRec.accountId === account.id) ||
         (usedRec.email && usedRec.email.toLowerCase() === account.email.toLowerCase()),
       );
-      const tag = node("span", sameOwner ? "已导AGY" : "仅养号", "proxy-agy-tag " + (sameOwner ? "is-self" : "is-other"));
+      const tag = node("span", sameOwner ? "AGY" : "仅养号", "proxy-agy-tag " + (sameOwner ? "is-self" : "is-other"));
       tag.title = sameOwner
         ? `该 IP (${pHost || "已绑定"}) 已由本号导出过 AGY（支持同号重导，禁止其他账号导 AGY）`
         : `该 IP (${pHost || "已绑定"}) 已给 ${usedRec.email || "其他账号"} 导过 AGY；本号仍可用于日常养号，导 AGY 时会自动跳过`;
@@ -2787,7 +2800,7 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.2";
+  state.appVersion = data.appVersion || "0.12.3";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
@@ -5271,8 +5284,17 @@ function openCleanBannedDialog() {
 for (const item of document.querySelectorAll(".nav-item")) {
   item.addEventListener("click", () => setView(item.dataset.view));
 }
-for (const card of document.querySelectorAll(".metric-pill[data-kpi-view]")) {
-  card.addEventListener("click", () => setView(card.dataset.kpiView || "all"));
+for (const card of document.querySelectorAll(".bento-card[data-kpi-view]")) {
+  card.addEventListener("click", (ev) => {
+    if (ev.target.closest("#clean-banned-button")) return;
+    setView(card.dataset.kpiView || "all");
+  });
+  card.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      setView(card.dataset.kpiView || "all");
+    }
+  });
 }
 function applySidebarCollapsedUi() {
   const ws = byId("workspace-root");
@@ -8471,11 +8493,11 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// 12) 右侧滑出式账号详情抽屉 (Inspector Drawer)
+// 12) macOS 风格账号快览小弹窗 (Quick Look Inspector)
 function closeInspector() {
   state.inspectedAccountId = "";
-  const drawer = byId("account-inspector");
-  if (drawer) drawer.hidden = true;
+  const backdrop = byId("account-inspector-backdrop");
+  if (backdrop) backdrop.hidden = true;
   for (const tr of document.querySelectorAll("#account-list tr.is-inspected")) {
     tr.classList.remove("is-inspected");
   }
@@ -8494,9 +8516,9 @@ function openInspector(accountId) {
 }
 
 function renderInspector() {
-  const drawer = byId("account-inspector");
+  const backdrop = byId("account-inspector-backdrop");
   const body = byId("inspector-body");
-  if (!drawer || !body) return;
+  if (!backdrop || !body) return;
   const account = state.accounts.find((a) => a.id === state.inspectedAccountId);
   if (!account) {
     closeInspector();
@@ -8510,15 +8532,18 @@ function renderInspector() {
   const unified = computeUnifiedStatus(account, rtSum, isBasicGeminiOnly(account));
 
   const dotEl = byId("insp-dot");
-  if (dotEl) dotEl.style.backgroundColor = pickColor(account);
+  if (dotEl) {
+    dotEl.className = "mac-title-dot " + unified.cls;
+  }
   if (byId("insp-title")) byId("insp-title").textContent = account.name || account.email;
   if (byId("insp-sub")) {
-    byId("insp-sub").textContent = account.name ? account.email : unified.label;
+    const tierBadge = rtSum?.tierLabel ? ` · ${rtSum.tierLabel}` : "";
+    byId("insp-sub").textContent = (account.name ? account.email : unified.label) + tierBadge;
   }
 
   body.replaceChildren();
 
-  // 1. 高频快捷操作区
+  // 1. 高频快捷操作区（macOS 胶囊网格）
   const actGrid = node("div", "", "insp-actions-grid");
   const engineReady = account.browserEngine === "shardx"
     ? Boolean(state.shardxRuntime?.available)
@@ -8539,20 +8564,23 @@ function renderInspector() {
     rtTestBtn.disabled = state.checkingRt.has(account.id);
     actGrid.append(rtTestBtn);
   }
-  const editFullBtn = button("编辑详情", "insp-act", () => editAccount(account));
+  const editFullBtn = button("编辑详情", "insp-act", () => {
+    closeInspector();
+    editAccount(account);
+  });
   actGrid.append(editFullBtn);
   body.append(actGrid);
 
-  // 2. 凭据一键复制区
-  const credSec = node("section", "", "insp-sec");
-  credSec.append(node("div", "快捷凭据", "insp-sec-title"));
+  // 2. macOS 分组白卡 — 快捷凭据
+  const credSec = node("section", "", "mac-group-sec");
+  credSec.append(node("div", "快捷凭据", "mac-group-label"));
   const credGrid = node("div", "", "insp-cred-grid");
   const addCred = (label, sub, onClick, disabled = false) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "insp-cred-btn";
     b.disabled = disabled;
-    b.append(node("span", label), node("span", sub, "cell-secondary"));
+    b.append(node("span", label), node("span", sub, "insp-cred-sub"));
     b.addEventListener("click", () => onClick(b));
     credGrid.append(b);
   };
@@ -8565,12 +8593,11 @@ function renderInspector() {
   credSec.append(credGrid);
   body.append(credSec);
 
-  // 3. 状态与资产属性
-  const infoSec = node("section", "", "insp-sec");
-  const infoHead = node("div", "", "insp-sec-head");
-  infoHead.append(node("span", "状态与属性", "insp-sec-title"));
-  const probeTools = node("div", "", "quota-head-tools");
-  probeTools.style.opacity = "1";
+  // 3. macOS 分组白卡 — 状态与资产属性
+  const infoSec = node("section", "", "mac-group-sec");
+  const infoHead = node("div", "", "mac-group-head");
+  infoHead.append(node("span", "状态与属性", "mac-group-label"));
+  const probeTools = node("div", "", "mac-group-tools");
   const pBtn = button(state.probingProfile.has(account.id) ? "读取中…" : "读资料", "text-button", () => probeProfileInfo(account));
   pBtn.disabled = state.probingProfile.has(account.id) || !engineReady;
   const fBtn = button(state.probingFamily.has(account.id) ? "探测中…" : "查家庭", "text-button", () => probeFamilyGroupForAccount(account));
@@ -8579,11 +8606,11 @@ function renderInspector() {
   infoHead.append(probeTools);
   infoSec.append(infoHead);
 
-  const kvList = node("div", "", "insp-kv-list");
+  const kvCard = node("div", "", "mac-inset-card");
   const addKv = (k, v) => {
-    const rowEl = node("div", "", "insp-kv");
+    const rowEl = node("div", "", "mac-kv-row");
     rowEl.append(node("span", k, "insp-k"), node("span", v || "—", "insp-v"));
-    kvList.append(rowEl);
+    kvCard.append(rowEl);
   };
   addKv("当前状态", unified.label);
   addKv("订阅等级", rtSum?.tierLabel || account.subscription || "普通账号");
@@ -8595,13 +8622,13 @@ function renderInspector() {
   addKv("最近打开", account.lastOpenedAt ? localizedDate.format(new Date(account.lastOpenedAt)) : "从未打开");
   addKv("代理出口", account.networkMode === "proxy" ? `${poolEntry?.name || "独立代理"}${poolEntry?.host ? ` (${poolEntry.host})` : ""}` : (connection[account.networkMode] || "跟随系统"));
   if (account.recoveryEmail) addKv("辅助邮箱", account.recoveryEmail);
-  infoSec.append(kvList);
+  infoSec.append(kvCard);
   body.append(infoSec);
 
-  // 4. 备注区
-  const noteSec = node("section", "", "insp-sec");
-  const noteHead = node("div", "", "insp-sec-head");
-  noteHead.append(node("span", "备注", "insp-sec-title"));
+  // 4. macOS 分组白卡 — 备注
+  const noteSec = node("section", "", "mac-group-sec");
+  const noteHead = node("div", "", "mac-group-head");
+  noteHead.append(node("span", "备注", "mac-group-label"));
   noteHead.append(button("编辑备注", "text-button", async () => {
     const next = await appPrompt("备注内容（留空清除）：", account.notes || "", { title: `编辑备注 · ${account.email}` });
     if (next === null) return;
@@ -8613,23 +8640,38 @@ function renderInspector() {
   noteSec.append(node("div", account.notes || "暂无备注", "insp-note-box"));
   body.append(noteSec);
 
-  // 5. 底部维护操作
-  const footSec = node("section", "", "insp-sec");
-  const footGrid = node("div", "", "insp-cred-grid");
+  // 5. macOS 弹窗底栏
+  const footBar = node("div", "", "mac-modal-footer");
+  const footLeft = node("div", "", "mac-foot-left");
   const isDc = Boolean(state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id);
   const dcBtn = button(isDc ? "恢复原默认 Chrome" : "设为默认 Chrome", "insp-act", () => (isDc ? restoreDefaultChrome(true) : activateDefaultChromeFor(account)));
   const delBtn = button("删除账号", "insp-act is-danger", () => {
+    closeInspector();
     state.editing = account;
     openDeleteConfirm();
   });
-  footGrid.append(dcBtn, delBtn);
-  footSec.append(footGrid);
-  body.append(footSec);
+  footLeft.append(dcBtn, delBtn);
+  const doneBtn = button("完成", "insp-act is-done", closeInspector);
+  footBar.append(footLeft, doneBtn);
+  body.append(footBar);
 
-  drawer.hidden = false;
+  backdrop.hidden = false;
 }
 
 byId("inspector-close")?.addEventListener("click", closeInspector);
+byId("account-inspector-backdrop")?.addEventListener("click", (ev) => {
+  if (ev.target === byId("account-inspector-backdrop")) closeInspector();
+});
+byId("inspector-float-tl")?.addEventListener("click", () => {
+  if (state.inspectedAccountId) openFloatingFor(state.inspectedAccountId);
+});
+byId("inspector-edit-tl")?.addEventListener("click", () => {
+  const account = state.accounts.find((a) => a.id === state.inspectedAccountId);
+  if (account) {
+    closeInspector();
+    editAccount(account);
+  }
+});
 
 applyDensityUi();
 applyHiddenColumnsUi();

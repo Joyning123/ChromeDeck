@@ -26,7 +26,7 @@
       const s = String(rawName || "").trim();
       if (!s) return "模型组";
       if (/^gemini\s+models?$/i.test(s)) return "Gemini";
-      if (/claude/i.test(s) && /gpt/i.test(s)) return "Claude / GPT";
+      if (/claude/i.test(s) && /gpt/i.test(s)) return "Claude";
       return s.replace(/\s+Models?$/i, "");
     }
 
@@ -79,56 +79,60 @@
       return item;
     }
 
-    function quotaCompactBlock(quota, rightTools = null, opts = {}) {
+    function quotaCompactBlock(quota, _rightTools = null, opts = {}) {
       const historical = Boolean(opts?.historical);
-      const block = node("div", "", "quota-group-block" + (historical ? " is-historical" : ""));
-      const head = node("div", "", "quota-group-head");
-      const titleWrap = node("div", "", "quota-title-wrap");
-      const titleEl = node("span", shortGroupName(quota.group), "quota-name");
-      const syncText = clock.format(new Date(quota.observedAt));
-      titleEl.title = historical
-        ? `${quota.group}（旧记录） · 原同步于 ${syncText} · ${sourceLabel(quota)}`
-        : `${quota.group} · 采集于 ${syncText} · ${sourceLabel(quota)}`;
-      titleWrap.append(titleEl);
-      if (historical && rightTools) {
-        const oldBadge = node("span", "旧记录", "quota-old-badge");
-        oldBadge.title = opts.historicalReason || `历史残留快照（原同步于 ${syncText}），通过验证并重测 RT 后自动刷新`;
-        titleWrap.append(oldBadge);
-      }
-      head.append(titleWrap);
-
-      const metaRight = node("div", "", "quota-group-right");
-      const hints = [];
-      if (!historical) {
-        const checkHint = (prefix, amount, reset) => {
-          if (!reset) return;
-          const stale = new Date(reset) <= new Date();
-          const pct = amount == null ? 100 : Number(amount);
-          if (stale || pct < 100) {
-            const short = formatShortReset(reset);
-            if (short) {
-              const h = node("span", short, "qbar-hint" + (stale ? " is-stale" : ""));
-              h.title = `${prefix} 重置时间：${clock.format(new Date(reset))}`;
-              hints.push(h);
-            }
-          }
-        };
-        checkHint("5h", quota.fivePercent, quota.fiveReset);
-        checkHint("周", quota.weekPercent, quota.weekReset);
-      }
-      for (const h of hints) metaRight.append(h);
-      if (rightTools) metaRight.append(rightTools);
-      head.append(metaRight);
-      block.append(head);
-
+      const fiveStale = Boolean(quota.fiveReset && new Date(quota.fiveReset) <= new Date());
+      const weekStale = Boolean(quota.weekReset && new Date(quota.weekReset) <= new Date());
       const hasFive = quota.fivePercent != null;
       const hasWeek = quota.weekPercent != null;
-      const pair = node("div", "", "qbar-pair" + (hasFive && hasWeek ? "" : " is-single"));
-      if (hasFive) pair.append(quotaMiniBar("5h", quota.fivePercent, quota.fiveReset));
-      if (hasWeek) pair.append(quotaMiniBar("周", quota.weekPercent, quota.weekReset));
-      if (!hasFive && !hasWeek) pair.append(quotaMiniBar("5h", null, quota.fiveReset));
-      block.append(pair);
-      return block;
+
+      // 轨道优先反映受限桶（周额度优先，无周额度则用 5h 额度），让双行高度与前 3 列严丝合缝
+      const barAmount = hasWeek && hasFive
+        ? Math.min(Number(quota.fivePercent), Number(quota.weekPercent))
+        : (hasWeek ? quota.weekPercent : quota.fivePercent);
+      const barStale = hasWeek && !hasFive ? weekStale : (hasFive && !hasWeek ? fiveStale : (fiveStale && weekStale));
+      const tone = toneForPercent(barAmount, barStale);
+
+      const line = node("div", "", `qt-line ${tone}` + (historical ? " is-historical" : ""));
+      const syncText = clock.format(new Date(quota.observedAt));
+      const tipParts = [`${quota.group}`];
+      if (hasFive) {
+        const fHint = quota.fiveReset ? ` (${fiveStale ? "待刷" : "重置 " + formatShortReset(quota.fiveReset)})` : "";
+        tipParts.push(`5h: ${Math.round(Number(quota.fivePercent))}%${fHint}`);
+      }
+      if (hasWeek) {
+        const wHint = quota.weekReset ? ` (${weekStale ? "待刷" : "重置 " + formatShortReset(quota.weekReset)})` : "";
+        tipParts.push(`周: ${Math.round(Number(quota.weekPercent))}%${wHint}`);
+      }
+      tipParts.push(historical ? `旧记录 · 原同步于 ${syncText}` : `同步于 ${syncText} · ${sourceLabel(quota)}`);
+      line.title = tipParts.join(" · ");
+
+      const lbl = node("span", shortGroupName(quota.group), "qt-lbl");
+      const track = node("span", "", "qt-track");
+      const fill = node("span", "", "qt-fill");
+      const pct = barAmount == null ? 0 : Math.max(0, Math.min(100, Number(barAmount) || 0));
+      fill.style.width = pct + "%";
+      track.append(fill);
+
+      const primaryPctText = hasFive
+        ? `${Math.round(Number(quota.fivePercent))}%`
+        : (hasWeek ? `${Math.round(Number(quota.weekPercent))}%` : "—");
+      const pctEl = node("span", primaryPctText, "qt-pct");
+
+      let subText = "";
+      if (hasWeek && hasFive) {
+        subText = `周${Math.round(Number(quota.weekPercent))}%`;
+      } else if (hasWeek && quota.weekReset && Number(quota.weekPercent) < 100) {
+        subText = formatShortReset(quota.weekReset);
+      } else if (hasFive && quota.fiveReset && Number(quota.fivePercent) < 100) {
+        subText = formatShortReset(quota.fiveReset);
+      } else if (historical) {
+        subText = "旧记录";
+      }
+      const subEl = node("span", subText, "qt-sub" + (weekStale || fiveStale ? " is-stale" : ""));
+
+      line.append(lbl, track, pctEl, subEl);
+      return line;
     }
 
     function buildRefreshButton(account) {
@@ -371,15 +375,17 @@
           : "";
         const panel = node("div", "", "quota-panel" + (isHistorical ? " is-historical" : ""));
         if (isHistorical) panel.title = historicalReason;
-        quotas.slice(0, 3).forEach((q, idx) => {
-          panel.append(quotaCompactBlock(q, idx === 0 ? tools : null, {
+        const rowsWrap = node("div", "", "qt-rows");
+        quotas.slice(0, 2).forEach((q) => {
+          rowsWrap.append(quotaCompactBlock(q, null, {
             historical: isHistorical,
             historicalReason,
           }));
         });
-        if (quotas.length > 3) {
-          panel.append(node("span", "另 " + (quotas.length - 3) + " 组", "cell-secondary quota-more"));
-        }
+        panel.append(rowsWrap);
+        const floatTools = node("div", "", "quota-float-tools");
+        floatTools.append(tools);
+        panel.append(floatTools);
         cell.append(panel);
       }
 

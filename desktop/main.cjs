@@ -4526,6 +4526,7 @@ const handlers = {
     invalidateEnvCache("all");
     scheduleNextAutoQuota();
     floating?.pushState();
+    syncMainTitleBarOverlay(saved?.theme);
     return saved;
   },
   oauth_client_get: async () => rt.getDefaultClientSummary(),
@@ -5141,6 +5142,24 @@ const floatingHandlers = {
 
 let window;
 let recreateMainWindow = null;
+const DARK_THEME_IDS = new Set(["obsidian", "aurora", "nordic"]);
+
+function syncMainTitleBarOverlay(themeId) {
+  if (!window || window.isDestroyed()) return;
+  const isDark = DARK_THEME_IDS.has(String(themeId || "cobalt"));
+  try {
+    if (typeof window.setTitleBarOverlay === "function") {
+      window.setTitleBarOverlay({
+        color: "#00000000",
+        symbolColor: isDark ? "#c8cee0" : "#3a4150",
+        height: 42,
+      });
+    }
+    if (typeof window.setBackgroundColor === "function") {
+      window.setBackgroundColor(isDark ? "#0b0d12" : "#f2f3f6");
+    }
+  } catch { /* ignore on platforms without titleBarOverlay */ }
+}
 
 /**
  * 统一拉起主窗口（修复 Issue #1）：
@@ -5427,13 +5446,20 @@ if (!oneInstance) {
         }
       }
 
+      const initDark = DARK_THEME_IDS.has(String(savedSettings?.theme || "cobalt"));
       const winOpts = {
         title: "Chrome 账号工作台",
         width: initWidth,
         height: initHeight,
         minWidth: 920,
         minHeight: 620,
-        backgroundColor: "#f3f6f4",
+        backgroundColor: initDark ? "#0b0d12" : "#f2f3f6",
+        titleBarStyle: "hidden",
+        titleBarOverlay: {
+          color: "#00000000",
+          symbolColor: initDark ? "#c8cee0" : "#3a4150",
+          height: 42,
+        },
         autoHideMenuBar: true,
         show: process.env.CHROME_ACCOUNT_WORKSPACE_TEST_HIDDEN !== "1",
         icon,

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.12.3
+
+### UI Craft Upgrade — Apple Sequoia / Bento Card Workspace + macOS Quick-Look Modal + Frameless Window
+- **Frameless Integrated Titlebar** (`desktop/main.cjs`, `src/renderer/styles.css`):
+  - Replaced the legacy Windows title bar with Electron `titleBarStyle: "hidden"` + transparent native `titleBarOverlay`, extending the sidebar cleanly to the top window edge and dynamically syncing native min/max/close icon colors across all light & dark themes.
+- **Apple Sequoia / Bento Warm Card Aesthetic (`温润白卡` + `精密暗夜`)** (`src/renderer/styles.css`, `src/renderer/index.html`, `src/renderer/renderer.js`, `src/renderer/floating.css`):
+  - Eliminated the cold blue-purple wash in favor of a calm pearl-gray canvas (`#F2F3F6`) with crisp elevated pure-white cards (`#FFFFFF`), tactile micro-shadows, and a refined Royal Blue (`#1D4ED8`) focal CTA; synced `obsidian` (`精密暗夜`) to Linear/macOS dark obsidian (`#0B0D12`) with crisp high-contrast white CTAs.
+  - Added 4 ultra-slim clickable **Bento Metric Tiles** (62px height, crisp 20px tabular numerals) for instant overview of Total Assets, RT Health, Active Windows, and Review/Banned counts.
+- **Zero-Noise Optically Aligned Two-Line Table** (`src/renderer/usage.js`, `src/renderer/renderer.js`, `src/renderer/styles.css`):
+  - Removed competing rainbow avatar dots, blue `2FA` / `打开` boxes, and noisy blue `已导AGY` pills; folded inline notes onto the email row and enforced strict single-line non-wrapping metadata so dates never orphan onto a 3rd line.
+  - Rebuilt the quota column into ultra-clean **2-line horizontal tracks** (`Claude` / `Gemini`, `4px` bars with `5h` & `周` tabular percentages and hover-revealed `用量` + `⟳` refresh micro-tools), locking all 4 data columns to identical 2-line rhythm.
+- **macOS Quick-Look Account Popup Modal** (`src/renderer/index.html`, `src/renderer/renderer.js`, `src/renderer/styles.css`):
+  - Replaced the right-side slide-over drawer with a centered **macOS-style Quick-Look Popup** featuring authentic functional traffic-light controls (Close / Pop-out Floating Helper / Full Edit), grouped inset System Settings cards for quick actions, credentials, metadata, and notes, and click-outside / `Esc` dismissal.
+
 ## v0.12.2
 
 ### Visual Polish — Atmospheric Aurora Glass (`Gemini 流光雾面玻璃`)
