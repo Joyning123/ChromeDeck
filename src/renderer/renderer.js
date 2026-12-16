@@ -89,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.4",
+  appVersion: "0.12.5",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -2827,7 +2827,7 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.4";
+  state.appVersion = data.appVersion || "0.12.5";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);

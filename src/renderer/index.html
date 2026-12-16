@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.12.4</span>
+            <span class="ver-pill" id="app-ver-pill">v0.12.5</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -212,45 +212,56 @@
               <span>批量工具</span>
               <span class="caret" aria-hidden="true">▾</span>
             </button>
-            <div class="dropdown-menu dropdown-menu-right" id="batch-tools-menu" role="menu" hidden>
-              <button type="button" class="dropdown-item" id="batch-auto-oauth-button" data-ag-only="1" role="menuitem">
-                <span class="di-title">后台自动授权</span>
-                <span class="di-sub">屏外自动登录 + 2FA + 换取 RT</span>
-              </button>
-              <button type="button" class="dropdown-item" id="batch-auto-login-button" role="menuitem">
-                <span class="di-title">后台自动登录浏览器（自带 RT 号）</span>
-                <span class="di-sub">屏外自动登录 Google 留存浏览器登录态，不改动已有 RT</span>
-              </button>
-              <button type="button" class="dropdown-item" id="batch-rt-button" data-ag-only="1" role="menuitem">
-                <span class="di-title">批量测 RT / 额度</span>
-                <span class="di-sub">检测验证状态、会员等级与实时额度</span>
-              </button>
-              <button type="button" class="dropdown-item" id="batch-probe-button" role="menuitem">
-                <span class="di-title">批量测地区 / 付款 / 家庭</span>
-                <span class="di-sub">屏外读取关联国家、付款资料与家庭组</span>
-              </button>
-              <button type="button" class="dropdown-item" id="batch-close-payment-button" role="menuitem">
-                <span class="di-title">批量自动关闭付款资料</span>
-                <span class="di-sub">自动过 2FA/密码重验并批量关闭 Google 付款资料</span>
-              </button>
-              <div class="dropdown-sep" data-ag-only="1" role="separator"></div>
-              <button type="button" class="dropdown-item" id="probe-verify-method-btn" data-ag-only="1" role="menuitem">
-                <span class="di-title">探测验证方式并分类</span>
-                <span class="di-sub">极速直连识别接码 / 人脸 / 仅扫码</span>
-              </button>
-              <button type="button" class="dropdown-item" id="scan-blockers-btn" data-ag-only="1" role="menuitem">
-                <span class="di-title">离线扫描卡点</span>
-                <span class="di-sub">零网络扫描本地历史标记卡点</span>
-              </button>
-              <button type="button" class="dropdown-item" id="batch-birthday-button" role="menuitem">
-                <span class="di-title">批量自动补填生日</span>
-                <span class="di-sub">为「缺生日」账号自动填成年日期并清标</span>
-              </button>
-              <div class="dropdown-sep" role="separator"></div>
-              <button type="button" class="dropdown-item" id="batch-reclaim-proxy-btn" role="menuitem">
-                <span class="di-title">一键回收 / 解绑代理</span>
-                <span class="di-sub">按封号、已出售、无周额度等条件批量释放 IP</span>
-              </button>
+            <div class="dropdown-menu dropdown-menu-right dd-bento-wide" id="batch-tools-menu" role="menu" hidden>
+              <div class="dd-head">
+                <span class="dd-head-title">批量工具</span>
+                <span class="dd-head-hint">屏外并发 · 不抢桌面焦点</span>
+              </div>
+              <div class="dd-sec-label">授权与登录</div>
+              <div class="dd-grid-2">
+                <button type="button" class="dropdown-item has-ic" id="batch-auto-oauth-button" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></span>
+                  <span class="di-body"><span class="di-title">后台自动授权</span><span class="di-sub">屏外登录 + 2FA + 换取 RT</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="batch-auto-login-button" role="menuitem">
+                  <span class="di-ic is-cyan" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span>
+                  <span class="di-body"><span class="di-title">后台自动登录浏览器</span><span class="di-sub">自带 RT 号留存 Cookie，不动 RT</span></span>
+                </button>
+              </div>
+              <div class="dd-sec-label">检测与分类</div>
+              <div class="dd-grid-2">
+                <button type="button" class="dropdown-item has-ic" id="batch-rt-button" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-emerald" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量测 RT / 额度</span><span class="di-sub">检测验证状态、等级与实时额度</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="batch-probe-button" role="menuitem">
+                  <span class="di-ic is-cyan" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量测地区 / 付款 / 家庭</span><span class="di-sub">读取关联国家、付款资料与家庭组</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="probe-verify-method-btn" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-violet" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span>
+                  <span class="di-body"><span class="di-title">探测验证方式并分类</span><span class="di-sub">极速识别接码 / 人脸 / 仅扫码</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="scan-blockers-btn" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+                  <span class="di-body"><span class="di-title">离线扫描卡点</span><span class="di-sub">零网络扫描本地历史标记卡点</span></span>
+                </button>
+              </div>
+              <div class="dd-sec-label">维护与清理</div>
+              <div class="dd-grid-2">
+                <button type="button" class="dropdown-item has-ic" id="batch-birthday-button" role="menuitem">
+                  <span class="di-ic is-amber" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量自动补填生日</span><span class="di-sub">缺生日号自动填成年日期并清标</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="batch-close-payment-button" role="menuitem">
+                  <span class="di-ic is-rose" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量关闭付款资料</span><span class="di-sub">自动重验并关闭 Google 付款资料</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic dd-span-2" id="batch-reclaim-proxy-btn" role="menuitem">
+                  <span class="di-ic is-emerald" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
+                  <span class="di-body"><span class="di-title">一键回收 / 解绑代理</span><span class="di-sub">按已封号、已出售、无周额度等条件预览并批量释放代理 IP</span></span>
+                </button>
+              </div>
             </div>
           </div>
           <button type="button" class="button vq-toolbar-btn" id="verify-queue-button" data-ag-only="1" title="串行验证队列：先筛选有手机号输入框的待验证账号，人工点击开始后逐个执行">
@@ -264,38 +275,44 @@
               <span>导入 / 数据</span>
               <span class="caret" aria-hidden="true">▾</span>
             </button>
-            <div class="dropdown-menu dropdown-menu-right" id="import-tools-menu" role="menu" hidden>
-              <button type="button" class="dropdown-item" id="import-button" role="menuitem">
-                <span class="di-title">批量导入账号</span>
-                <span class="di-sub">支持拖拽卡密文本 (---- / :)、CSV 与 AGY JSON</span>
-              </button>
-              <button type="button" class="dropdown-item" id="import-rt-button" data-ag-only="1" role="menuitem">
-                <span class="di-title">RT / CPA 凭据管理</span>
-                <span class="di-sub">批量导入 RT、导出 CPA 压缩包</span>
-              </button>
-              <button type="button" class="dropdown-item" id="export-accounts" role="menuitem">
-                <span class="di-title">导出账号 / AGY</span>
-                <span class="di-sub">导出卡片 TXT、CSV 或 AGY JSON</span>
-              </button>
-              <button type="button" class="dropdown-item" id="open-cdeck-backup-btn" role="menuitem">
-                <span class="di-title">跨机加密备份 / 还原 (.cdeck)</span>
-                <span class="di-sub">AES-256-GCM 口令加密整库，换电脑无损迁移</span>
-              </button>
-              <button type="button" class="dropdown-item" id="import-usage-button" data-ag-only="1" role="menuitem">
-                <span class="di-title">导入用量 CSV</span>
-                <span class="di-sub">从 CSV 文件同步历史额度记录</span>
-              </button>
-              <div class="dropdown-sep" role="separator"></div>
-              <button type="button" class="dropdown-item" id="trash-bin-button" role="menuitem">
-                <span class="di-title">最近删除 / 撤销恢复</span>
-                <span class="di-sub">保留 7 天删除快照，支持原 ID 还原</span>
-              </button>
-              <button type="button" class="dropdown-item" id="download-template" role="menuitem">
-                <span class="di-title">下载账号 CSV 模板</span>
-              </button>
-              <button type="button" class="dropdown-item" id="usage-template" data-ag-only="1" role="menuitem">
-                <span class="di-title">下载用量 CSV 模板</span>
-              </button>
+            <div class="dropdown-menu dropdown-menu-right dd-bento-mid" id="import-tools-menu" role="menu" hidden>
+              <div class="dd-head">
+                <span class="dd-head-title">导入与数据</span>
+                <span class="dd-head-hint">卡密 / RT / 备份</span>
+              </div>
+              <div class="dd-stack">
+                <button type="button" class="dropdown-item has-ic" id="import-button" role="menuitem">
+                  <span class="di-ic is-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量导入账号</span><span class="di-sub">拖拽卡密 (---- / :)、CSV 与 AGY JSON</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="import-rt-button" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-violet" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                  <span class="di-body"><span class="di-title">RT / CPA 凭据管理</span><span class="di-sub">批量导入 RT、导出 CPA 压缩包</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="export-accounts" role="menuitem">
+                  <span class="di-ic is-emerald" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+                  <span class="di-body"><span class="di-title">导出账号 / AGY</span><span class="di-sub">卡片 TXT、CSV 或 AGY JSON</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="open-cdeck-backup-btn" role="menuitem">
+                  <span class="di-ic is-cyan" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+                  <span class="di-body"><span class="di-title">跨机加密备份 / 还原</span><span class="di-sub">AES-256-GCM 整库 .cdeck 无损迁移</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="import-usage-button" data-ag-only="1" role="menuitem">
+                  <span class="di-ic is-amber" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span>
+                  <span class="di-body"><span class="di-title">导入用量 CSV</span><span class="di-sub">从 CSV 文件同步历史额度记录</span></span>
+                </button>
+              </div>
+              <div class="dd-sec-label">回收与模板</div>
+              <div class="dd-stack">
+                <button type="button" class="dropdown-item has-ic" id="trash-bin-button" role="menuitem">
+                  <span class="di-ic is-rose" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></span>
+                  <span class="di-body"><span class="di-title">最近删除 / 撤销恢复</span><span class="di-sub">保留 7 天加密快照，原 ID 还原</span></span>
+                </button>
+              </div>
+              <div class="dd-template-row">
+                <button type="button" class="dd-tpl-btn" id="download-template" role="menuitem">账号 CSV 模板</button>
+                <button type="button" class="dd-tpl-btn" id="usage-template" data-ag-only="1" role="menuitem">用量 CSV 模板</button>
+              </div>
             </div>
           </div>
           <button type="button" class="button primary" id="add-button">

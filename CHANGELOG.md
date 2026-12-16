@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.12.5
+
+### UI Polish & Bugfix — Bento Icon Dropdown Popovers + Verify Queue Overflow Fix + Unified Tinted Dialogs
+- **Root-Fixed Verify Queue & Dialog Horizontal Clipping** (`src/renderer/styles.css`):
+  - Scoped main-table `min-width: 960px` strictly to `.table-scroll > table`, allowed `.dialog-header .view-count` subtitles to wrap naturally, and constrained `.vq-enqueue-group select` / `.vq-concurrency-select` widths so `#verify-queue-dialog` and all secondary `<dialog>` modals never clip horizontally.
+- **Grouped Bento Icon Popover Menus** (`src/renderer/index.html`, `src/renderer/styles.css`):
+  - Rebuilt the `批量工具 ▾` dropdown into a 2-column categorized Bento command popover (`授权与登录` / `检测与分类` / `维护与清理`) with color-coded `28×28` SVG icon tiles, tinted popover header bar, and crisp single-line subtitles.
+  - Upgraded `导入 / 数据 ▾`, `筛选 ▾`, `视图 ▾`, and bottom Dock dropups with matching tinted headers, color-coded icon badges, compact 2-column CSV template shortcuts, and smooth popover entry motion.
+- **Unified Theme-Linked Secondary `<dialog>` Styling** (`src/renderer/styles.css`):
+  - Aligned all secondary dialogs (Verify Queue, Proxy Pool, Settings, Batch OAuth/RT/Probe, Import/Export, Antigravity Switch, Trash) with `v0.12.4`'s theme-synced pastel/jewel headers, elevated surface cards, clean backdrop blur, and macOS-style arrow-free thin scrollbars.
+
 ## v0.12.4
 
 ### Visual Craft Upgrade — Pure Light & Pure Dark Color-Blocked Bento (`四色 Bento` + `翡翠暖卡` + `曜石四彩` / `松林翡翠`)
