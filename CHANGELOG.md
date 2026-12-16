@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.12.4
+
+### Visual Craft Upgrade — Pure Light & Pure Dark Color-Blocked Bento (`四色 Bento` + `翡翠暖卡` + `曜石四彩` / `松林翡翠`)
+- **Strict Light / Dark Separation (Zero Black-on-White Mixing)** (`src/renderer/styles.css`, `src/renderer/floating.css`, `desktop/main.cjs`):
+  - Light themes stay purely light throughout with distinct two-tone cool/warm tinted sidebars (`#E1E8F5` Cool Mist for default `四色 Bento`, `#DDECE7` Sage Jade for `翡翠暖卡`) paired with solid saturated active navigation capsules (`#2563EB` / `#0F766E`).
+  - Dark themes (`曜石四彩`, `星幕紫晶`, `松林翡翠`) stay purely dark throughout with deep jewel-toned Bento cards, glowing active navigation pills, and matching dark-tinted modal headers.
+- **4-Color Tinted Bento KPI Strip** (`src/renderer/index.html`, `src/renderer/styles.css`):
+  - Upgraded the 4 metric tiles into color-blocked Bento cards with saturated 3.5px left accent strips, solid SVG icon badges, gentle pastel/jewel fills (Sky Blue / Mint Green / Lavender Violet / Warm Apricot on default; Jade / Gold / Cobalt / Coral on `翡翠暖卡` & `松林翡翠`), and high-contrast colored numerals.
+- **Higher-Contrast Table Scanning & Dual-Tone Quota Tracks** (`src/renderer/renderer.js`, `src/renderer/usage.js`, `src/renderer/styles.css`):
+  - Upgraded status indicators to refined semantic soft capsules (`实测可用` emerald, `待核对` amber, `待二验` violet, `已封号` rose), added matching deterministic colored group dots across both sidebar folders and table group tags, highlighted `2FA` chips & `打开` buttons with theme-matched tints, and split quota bars into warm orange (`Claude`) vs sapphire-violet (`Gemini`).
+- **Color-Accented macOS Quick-Look Popup** (`src/renderer/index.html`, `src/renderer/renderer.js`, `src/renderer/styles.css`):
+  - Added theme-matched pastel/jewel macOS titlebars with an inline semantic status pill, color-coded quick-action buttons (`验证反重力`, `测 RT 额度`, `切号 AG`), and semantic status/tier capsules inside the System Settings inset card.
+
 ## v0.12.3
 
 ### UI Craft Upgrade — Apple Sequoia / Bento Card Workspace + macOS Quick-Look Modal + Frameless Window

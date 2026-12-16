@@ -89,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.3",
+  appVersion: "0.12.4",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -198,16 +198,30 @@ let batchBirthdayRunning = false;
 let batchBirthdayAbort = false;
 
 const THEME_CATALOG = [
-  { id: "cobalt", name: "温润白卡", modeLabel: "浅色", isDark: false, accent: "#1d4ed8", swatches: ["#f2f3f6", "#ffffff", "#1d4ed8", "#16a34a"] },
-  { id: "jade", name: "青岚白卡", modeLabel: "浅色", isDark: false, accent: "#0f766e", swatches: ["#f1f5f3", "#ffffff", "#0f766e", "#0ea5e9"] },
-  { id: "amber", name: "拿铁暖卡", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#f5f2ec", "#fffefb", "#b45309", "#16a34a"] },
-  { id: "iris", name: "鸢尾白卡", modeLabel: "浅色", isDark: false, accent: "#5b3ec2", swatches: ["#f3f2f8", "#ffffff", "#5b3ec2", "#2563eb"] },
-  { id: "rose", name: "樱雾白卡", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#f7f2f4", "#ffffff", "#b4234e", "#6346b8"] },
-  { id: "obsidian", name: "精密暗夜", modeLabel: "深色", isDark: true, accent: "#f4f5f8", swatches: ["#0b0d12", "#12151d", "#f4f5f8", "#34d399"] },
-  { id: "aurora", name: "星幕暗夜", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#0d0f1b", "#141726", "#a5b4fc", "#34d399"] },
-  { id: "nordic", name: "松林暗夜", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#0c1417", "#121c20", "#5eead4", "#7dd3fc"] },
+  { id: "cobalt", name: "四色 Bento", modeLabel: "浅色", isDark: false, accent: "#2563eb", swatches: ["#dfe7f4", "#e8f1ff", "#2563eb", "#059669"] },
+  { id: "jade", name: "翡翠暖卡", modeLabel: "浅色", isDark: false, accent: "#0f766e", swatches: ["#daeae4", "#fef4d9", "#0f766e", "#d97706"] },
+  { id: "amber", name: "拿铁暖卡", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#eae2d5", "#fef0d6", "#b45309", "#059669"] },
+  { id: "iris", name: "鸢尾彩卡", modeLabel: "浅色", isDark: false, accent: "#6d28d9", swatches: ["#e5e1f4", "#efe8ff", "#7c3aed", "#0284c7"] },
+  { id: "rose", name: "樱雾彩卡", modeLabel: "浅色", isDark: false, accent: "#be185d", swatches: ["#f0e2e8", "#fce5ee", "#db2777", "#059669"] },
+  { id: "obsidian", name: "曜石四彩", modeLabel: "深色", isDark: true, accent: "#3b82f6", swatches: ["#0b0e16", "#11203d", "#3b82f6", "#10b981"] },
+  { id: "aurora", name: "星幕紫晶", modeLabel: "深色", isDark: true, accent: "#8b5cf6", swatches: ["#0c0e1a", "#1f1742", "#8b5cf6", "#38bdf8"] },
+  { id: "nordic", name: "松林翡翠", modeLabel: "深色", isDark: true, accent: "#14b8a6", swatches: ["#091714", "#0e302a", "#14b8a6", "#f59e0b"] },
 ];
 const THEME_BY_ID = new Map(THEME_CATALOG.map((t) => [t.id, t]));
+
+const GROUP_DOT_PALETTE = [
+  "#2563eb", "#059669", "#7c3aed", "#d97706", "#0284c7",
+  "#db2777", "#0d9488", "#ea580c", "#4f46e5", "#dc2626",
+];
+function groupDotColor(name) {
+  const s = String(name || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return GROUP_DOT_PALETTE[Math.abs(h) % GROUP_DOT_PALETTE.length];
+}
 
 function hexToRgb(hex) {
   const m = String(hex || "").trim().match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -231,7 +245,8 @@ function applyTheme(themeId, customAccent = "") {
   const customVars = [
     "--accent", "--accent-strong", "--accent-soft", "--accent-border",
     "--accent-ink", "--accent-glow", "--accent-grad", "--accent-grad-hover",
-    "--active-grad", "--active-border", "--open-btn-fg", "--open-btn-bd",
+    "--active-grad", "--active-border", "--nav-active-fg", "--nav-active-cnt",
+    "--open-btn-bg", "--open-btn-fg", "--open-btn-bd",
     "--cta-fg", "--kpi-1",
   ];
   const rgb = hexToRgb(customAccent);
@@ -240,6 +255,7 @@ function applyTheme(themeId, customAccent = "") {
     const darker = mixHex(rgb, meta.isDark ? -0.15 : -0.22);
     const shifted = mixHex(rgb, meta.isDark ? 0.18 : -0.12);
     const inkColor = meta.isDark ? mixHex(rgb, 0.45) : mixHex(rgb, -0.24);
+    const onSolid = lum > 0.62 ? "#0d131a" : "#ffffff";
     root.style.setProperty("--accent", customAccent);
     root.style.setProperty("--accent-strong", darker);
     root.style.setProperty("--accent-soft", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.18 : 0.12})`);
@@ -248,11 +264,14 @@ function applyTheme(themeId, customAccent = "") {
     root.style.setProperty("--accent-glow", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.28 : 0.18})`);
     root.style.setProperty("--accent-grad", `linear-gradient(135deg, ${customAccent} 0%, ${shifted} 100%)`);
     root.style.setProperty("--accent-grad-hover", `linear-gradient(135deg, ${darker} 0%, ${customAccent} 100%)`);
-    root.style.setProperty("--active-grad", `linear-gradient(90deg, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.20 : 0.14}) 0%, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.10 : 0.06}) 100%)`);
-    root.style.setProperty("--active-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.26)`);
+    root.style.setProperty("--active-grad", `linear-gradient(135deg, ${customAccent} 0%, ${darker} 100%)`);
+    root.style.setProperty("--active-border", "transparent");
+    root.style.setProperty("--nav-active-fg", onSolid);
+    root.style.setProperty("--nav-active-cnt", onSolid === "#ffffff" ? "rgba(255, 255, 255, 0.90)" : "rgba(13, 19, 26, 0.78)");
+    root.style.setProperty("--open-btn-bg", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.16 : 0.10})`);
     root.style.setProperty("--open-btn-fg", inkColor);
-    root.style.setProperty("--open-btn-bd", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.30)`);
-    root.style.setProperty("--cta-fg", lum > 0.62 ? "#0d131a" : "#ffffff");
+    root.style.setProperty("--open-btn-bd", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`);
+    root.style.setProperty("--cta-fg", onSolid);
     root.style.setProperty("--kpi-1", customAccent);
   } else {
     for (const v of customVars) root.style.removeProperty(v);
@@ -1393,9 +1412,11 @@ function renderNavigation() {
           const selBtn = button("", "tag-filter cg-select-btn" + (selected ? " is-active" : "") + (count === 0 ? " is-empty" : ""), () => setView("custom_group", grpName));
           if (selected) selBtn.setAttribute("aria-current", "true");
           const nl = node("span", "", "nav-label");
+          const gDot = node("span", "", "group-color-dot");
+          gDot.style.background = groupDotColor(grpName);
           const label = node("span", grpName);
           label.title = grpName;
-          nl.append(makeFolderSvg(), label);
+          nl.append(gDot, label);
           selBtn.append(nl, node("span", String(count), "nav-count"));
 
           const ops = node("div", "", "cg-row-actions");
@@ -2214,10 +2235,16 @@ function appendAccount(row, account) {
     metaParts.push(node("span", account.region));
   }
   if (account.accountGroup) {
-    const grpLink = button(account.accountGroup, "meta-link", (e) => {
+    const grpLink = button("", "meta-link is-grp-tag", (e) => {
       e.stopPropagation();
       setView("custom_group", account.accountGroup);
     });
+    const gDot = node("span", "", "group-color-dot");
+    gDot.style.background = groupDotColor(account.accountGroup);
+    const gTxt = node("span", account.accountGroup);
+    gTxt.style.overflow = "hidden";
+    gTxt.style.textOverflow = "ellipsis";
+    grpLink.append(gDot, gTxt);
     grpLink.title = `分组：${account.accountGroup}（点击筛选该组）`;
     metaParts.push(grpLink);
   }
@@ -2383,7 +2410,7 @@ function appendAccount(row, account) {
   pBox.title = proxyTipParts.join(" · ");
   const pTop = node("div", "", "proxy-top");
   const pName = node("span", "", "proxy-name");
-  if (cardTone === "is-warn") pName.append(node("span", "", "proxy-dot"));
+  if (cardTone === "is-ok" || cardTone === "is-warn") pName.append(node("span", "", "proxy-dot"));
   pName.append(node("span", proxyTitleText));
   pTop.append(pName);
 
@@ -2800,7 +2827,7 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.3";
+  state.appVersion = data.appVersion || "0.12.4";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
@@ -8537,13 +8564,17 @@ function renderInspector() {
   }
   if (byId("insp-title")) byId("insp-title").textContent = account.name || account.email;
   if (byId("insp-sub")) {
-    const tierBadge = rtSum?.tierLabel ? ` · ${rtSum.tierLabel}` : "";
-    byId("insp-sub").textContent = (account.name ? account.email : unified.label) + tierBadge;
+    byId("insp-sub").textContent = account.name ? account.email : (rtSum?.tierLabel || "");
+  }
+  const statusPillEl = byId("insp-status-pill");
+  if (statusPillEl) {
+    statusPillEl.className = "mac-title-status " + unified.cls;
+    statusPillEl.textContent = unified.label;
   }
 
   body.replaceChildren();
 
-  // 1. 高频快捷操作区（macOS 胶囊网格）
+  // 1. 高频快捷操作区（macOS 拼色胶囊网格）
   const actGrid = node("div", "", "insp-actions-grid");
   const engineReady = account.browserEngine === "shardx"
     ? Boolean(state.shardxRuntime?.available)
@@ -8556,11 +8587,11 @@ function renderInspector() {
   actGrid.append(floatBtn);
 
   if (!state.minimalMode) {
-    actGrid.append(button("切号 AG", "insp-act", () => openAntigravitySwitchDialog(account)));
-    const verBtn = button("验证反重力", "insp-act", () => verifyAntigravity(account));
+    actGrid.append(button("切号 AG", "insp-act is-info", () => openAntigravitySwitchDialog(account)));
+    const verBtn = button("验证反重力", "insp-act is-violet", () => verifyAntigravity(account));
     verBtn.disabled = !engineReady;
     actGrid.append(verBtn);
-    const rtTestBtn = button(state.checkingRt.has(account.id) ? "检测中…" : "测 RT 额度", "insp-act", () => (hasRt ? testAccountRt(account) : rtPanel.open(account)));
+    const rtTestBtn = button(state.checkingRt.has(account.id) ? "检测中…" : "测 RT 额度", "insp-act is-emerald", () => (hasRt ? testAccountRt(account) : rtPanel.open(account)));
     rtTestBtn.disabled = state.checkingRt.has(account.id);
     actGrid.append(rtTestBtn);
   }
@@ -8607,13 +8638,20 @@ function renderInspector() {
   infoSec.append(infoHead);
 
   const kvCard = node("div", "", "mac-inset-card");
-  const addKv = (k, v) => {
+  const addKv = (k, v, pillCls = "") => {
     const rowEl = node("div", "", "mac-kv-row");
-    rowEl.append(node("span", k, "insp-k"), node("span", v || "—", "insp-v"));
+    rowEl.append(node("span", k, "insp-k"));
+    if (pillCls) {
+      rowEl.append(node("span", v || "—", pillCls));
+    } else {
+      rowEl.append(node("span", v || "—", "insp-v"));
+    }
     kvCard.append(rowEl);
   };
-  addKv("当前状态", unified.label);
-  addKv("订阅等级", rtSum?.tierLabel || account.subscription || "普通账号");
+  addKv("当前状态", unified.label, "mac-title-status " + unified.cls);
+  const tierVal = rtSum?.tierLabel || account.subscription || "普通账号";
+  const tierPillCls = /ultra/i.test(tierVal) ? "tier-badge is-ultra" : (/\bpro\b/i.test(tierVal) ? "tier-badge is-pro" : "");
+  addKv("订阅等级", tierVal, tierPillCls);
   addKv("关联地区", account.region || "未检测");
   addKv("账号分组", account.accountGroup || "未分组");
   addKv("付款资料", account.paymentProfileStatus === "has_profile" ? "已建付款资料" : (account.paymentProfileStatus === "no_profile" ? "无付款资料" : "未检测"));

@@ -5453,7 +5453,7 @@ if (!oneInstance) {
         height: initHeight,
         minWidth: 920,
         minHeight: 620,
-        backgroundColor: initDark ? "#0b0d12" : "#f2f3f6",
+        backgroundColor: initDark ? "#0b0e16" : "#f4f6fa",
         titleBarStyle: "hidden",
         titleBarOverlay: {
           color: "#00000000",

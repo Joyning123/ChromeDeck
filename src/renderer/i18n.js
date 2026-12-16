@@ -33,9 +33,16 @@
 
     // Theme & Sidebar Footer
     "主题配色": "Theme",
+    "四色 Bento": "Color Bento",
+    "翡翠暖卡": "Jade Ivory",
+    "拿铁暖卡": "Latte Card",
+    "鸢尾彩卡": "Iris Bento",
+    "樱雾彩卡": "Rose Bento",
+    "曜石四彩": "Obsidian Jewel",
+    "星幕紫晶": "Polaris Jewel",
+    "松林翡翠": "Pine Emerald",
     "温润白卡": "Sequoia Light",
     "青岚白卡": "Jade Card",
-    "拿铁暖卡": "Latte Card",
     "鸢尾白卡": "Iris Card",
     "樱雾白卡": "Rose Card",
     "精密暗夜": "Obsidian Night",

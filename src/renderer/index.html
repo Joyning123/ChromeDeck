@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.12.3</span>
+            <span class="ver-pill" id="app-ver-pill">v0.12.4</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -166,7 +166,7 @@
           <div class="dropdown-wrap theme-popover-wrap" data-dropdown="theme-pop">
             <button type="button" class="footer-icon-btn dropdown-trigger" id="theme-popover-btn" aria-haspopup="menu" aria-expanded="false" title="切换主题配色与界面语言">
               <span class="theme-mini-dot" aria-hidden="true"></span>
-              <span id="active-theme-label" class="theme-mini-label">温润白卡</span>
+              <span id="active-theme-label" class="theme-mini-label">四色 Bento</span>
             </button>
             <div class="dropdown-menu theme-popover" id="theme-popover" role="menu" hidden>
               <div class="theme-strip-head">
@@ -174,14 +174,14 @@
                 <button type="button" class="lang-toggle-pill" id="quick-lang-toggle" title="切换界面语言 / Switch Language (中文 / EN)">EN</button>
               </div>
               <div class="swatch-row" id="theme-swatch-row">
-                <button type="button" class="theme-swatch-btn swatch-cobalt is-active" data-theme-id="cobalt" title="温润白卡（默认 · Apple Bento 浅色）" aria-label="温润白卡"></button>
-                <button type="button" class="theme-swatch-btn swatch-jade" data-theme-id="jade" title="青岚白卡（清透薄荷浅色）" aria-label="青岚白卡"></button>
-                <button type="button" class="theme-swatch-btn swatch-amber" data-theme-id="amber" title="拿铁暖卡（温润暖纸浅色）" aria-label="拿铁暖卡"></button>
-                <button type="button" class="theme-swatch-btn swatch-iris" data-theme-id="iris" title="鸢尾白卡（轻盈紫韵浅色）" aria-label="鸢尾白卡"></button>
-                <button type="button" class="theme-swatch-btn swatch-rose" data-theme-id="rose" title="樱雾白卡（柔暖绯樱浅色）" aria-label="樱雾白卡"></button>
-                <button type="button" class="theme-swatch-btn swatch-obsidian is-dark-dot" data-theme-id="obsidian" title="精密暗夜（Linear / macOS 旗舰深色）" aria-label="精密暗夜"></button>
-                <button type="button" class="theme-swatch-btn swatch-aurora is-dark-dot" data-theme-id="aurora" title="星幕暗夜（靛紫深空暗色）" aria-label="星幕暗夜"></button>
-                <button type="button" class="theme-swatch-btn swatch-nordic is-dark-dot" data-theme-id="nordic" title="松林暗夜（松青护眼暗色）" aria-label="松林暗夜"></button>
+                <button type="button" class="theme-swatch-btn swatch-cobalt is-active" data-theme-id="cobalt" title="四色 Bento（默认纯浅色 · 冷雾蓝侧栏 × 蓝绿青橙拼块）" aria-label="四色 Bento"></button>
+                <button type="button" class="theme-swatch-btn swatch-jade" data-theme-id="jade" title="翡翠暖卡（纯浅色 · 青瓷侧栏 × 翡翠/暖金/钴蓝/绯红拼块）" aria-label="翡翠暖卡"></button>
+                <button type="button" class="theme-swatch-btn swatch-amber" data-theme-id="amber" title="拿铁暖卡（纯浅色 · 焦糖暖砂 × 四色拼块）" aria-label="拿铁暖卡"></button>
+                <button type="button" class="theme-swatch-btn swatch-iris" data-theme-id="iris" title="鸢尾彩卡（纯浅色 · 薰衣草雾 × 四色拼块）" aria-label="鸢尾彩卡"></button>
+                <button type="button" class="theme-swatch-btn swatch-rose" data-theme-id="rose" title="樱雾彩卡（纯浅色 · 绯樱雾粉 × 四色拼块）" aria-label="樱雾彩卡"></button>
+                <button type="button" class="theme-swatch-btn swatch-obsidian is-dark-dot" data-theme-id="obsidian" title="曜石四彩（纯深色 · 蓝翠紫橙深宝石拼块）" aria-label="曜石四彩"></button>
+                <button type="button" class="theme-swatch-btn swatch-aurora is-dark-dot" data-theme-id="aurora" title="星幕紫晶（纯深色 · 靛紫深空宝石拼块）" aria-label="星幕紫晶"></button>
+                <button type="button" class="theme-swatch-btn swatch-nordic is-dark-dot" data-theme-id="nordic" title="松林翡翠（纯深色 · 品牌同源深松墨绿 × 翡翠暖金）" aria-label="松林翡翠"></button>
               </div>
             </div>
           </div>
@@ -307,31 +307,46 @@
         </div>
       </header>
 
-      <!-- Apple Bento 超薄 4 格指标概览条（仅 62px 高，大号等宽数字） -->
+      <!-- 四色 Bento 拼块指标概览条（纯浅/纯深独立配色 · 彩条 + 实心图标 + 柔彩卡面） -->
       <section class="bento-strip" aria-label="工作台核心指标">
-        <div class="bento-card" data-kpi-view="all" role="button" tabindex="0" title="查看全部账号">
+        <div class="bento-card" data-kpi-view="all" data-kpi-tone="k1" role="button" tabindex="0" title="查看全部账号">
           <div class="bc-top">
-            <span>全部账号资产</span>
-            <span class="bc-meta" id="kpi-total-chip"></span>
+            <span class="bc-title-wrap">
+              <span class="bc-icon" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+              </span>
+              <span>全部账号资产</span>
+            </span>
+            <span class="bc-meta bc-chip" id="kpi-total-chip"></span>
           </div>
           <div class="bc-main">
             <strong class="bc-val" id="kpi-total">—</strong>
             <span class="bc-meta" id="kpi-proxy-sub">隔离 Profile</span>
           </div>
         </div>
-        <div class="bento-card" data-kpi-view="rt_ready" data-ag-only="1" role="button" tabindex="0" title="查看已授权 RT 账号">
+        <div class="bento-card" data-kpi-view="rt_ready" data-kpi-tone="k2" data-ag-only="1" role="button" tabindex="0" title="查看已授权 RT 账号">
           <div class="bc-top">
-            <span>RT 授权健康度</span>
-            <span class="bc-meta is-ok" id="kpi-rt-chip"></span>
+            <span class="bc-title-wrap">
+              <span class="bc-icon" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              </span>
+              <span>RT 授权健康度</span>
+            </span>
+            <span class="bc-meta bc-chip is-ok" id="kpi-rt-chip"></span>
           </div>
           <div class="bc-main">
             <strong class="bc-val" id="kpi-rt">—</strong>
             <span class="bc-meta" id="kpi-verified-sub">已验证 0</span>
           </div>
         </div>
-        <div class="bento-card" data-kpi-view="running" role="button" tabindex="0" title="查看运行中的独立浏览器">
+        <div class="bento-card" data-kpi-view="running" data-kpi-tone="k3" role="button" tabindex="0" title="查看运行中的独立浏览器">
           <div class="bc-top">
-            <span>活跃独立窗口</span>
+            <span class="bc-title-wrap">
+              <span class="bc-icon" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </span>
+              <span>活跃独立窗口</span>
+            </span>
             <span class="bc-live-badge"><span class="live-dot is-idle" id="live-running-dot" aria-hidden="true"></span><span id="kpi-running-status">待命</span></span>
           </div>
           <div class="bc-main">
@@ -339,9 +354,14 @@
             <span class="bc-meta" id="kpi-engine-sub">独立隔离环境</span>
           </div>
         </div>
-        <div class="bento-card" data-kpi-view="review" role="button" tabindex="0" title="查看待核对 / 待验证账号">
+        <div class="bento-card" data-kpi-view="review" data-kpi-tone="k4" role="button" tabindex="0" title="查看待核对 / 待验证账号">
           <div class="bc-top">
-            <span>待核对与风控</span>
+            <span class="bc-title-wrap">
+              <span class="bc-icon" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              </span>
+              <span>待核对与风控</span>
+            </span>
             <button type="button" class="bc-err-pill" id="clean-banned-button" data-ag-only="1" hidden title="点击批量清理已封号账号">封号 0</button>
           </div>
           <div class="bc-main">
@@ -607,7 +627,7 @@
             <strong id="insp-title">—</strong>
             <span id="insp-sub" class="mac-title-sub"></span>
           </div>
-          <div class="mac-titlebar-spacer" aria-hidden="true"></div>
+          <span class="mac-title-status" id="insp-status-pill"></span>
         </div>
         <div id="inspector-body" class="mac-modal-body"></div>
       </aside>

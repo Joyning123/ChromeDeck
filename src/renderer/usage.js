@@ -92,8 +92,12 @@
         : (hasWeek ? quota.weekPercent : quota.fivePercent);
       const barStale = hasWeek && !hasFive ? weekStale : (hasFive && !hasWeek ? fiveStale : (fiveStale && weekStale));
       const tone = toneForPercent(barAmount, barStale);
+      const groupLower = String(quota.group || "").toLowerCase();
+      const familyCls = groupLower.includes("claude")
+        ? " is-claude"
+        : (groupLower.includes("gemini") ? " is-gemini" : "");
 
-      const line = node("div", "", `qt-line ${tone}` + (historical ? " is-historical" : ""));
+      const line = node("div", "", `qt-line ${tone}${familyCls}` + (historical ? " is-historical" : ""));
       const syncText = clock.format(new Date(quota.observedAt));
       const tipParts = [`${quota.group}`];
       if (hasFive) {
