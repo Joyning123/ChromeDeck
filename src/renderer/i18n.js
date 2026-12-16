@@ -33,6 +33,14 @@
 
     // Theme & Sidebar Footer
     "主题配色": "Theme",
+    "Gemini 流光": "Gemini Aurora",
+    "青岚极光": "Jade Mist",
+    "落日拿铁": "Sunset Latte",
+    "星云鸢尾": "Nebula Iris",
+    "朝霞樱雾": "Sakura Dawn",
+    "Gemini 极夜": "Gemini Night",
+    "北极星幕": "Polaris",
+    "松林微光": "Pine Glow",
     "Gemini 瓷白": "Gemini Light",
     "青松薄荷": "Pistachio",
     "拿铁暖纸": "Latte",

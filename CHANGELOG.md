@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.12.2
+
+### Visual Polish — Atmospheric Aurora Glass (`Gemini 流光雾面玻璃`)
+- **Fixed Ambient Aurora Canvas + Frosted Glass Framing** (`src/renderer/styles.css`, `src/renderer/floating.css`):
+  - Added a GPU-static multi-stop ambient aurora mesh (`body::before`) with gentle periwinkle-blue, lavender-violet, and whisper-rose corner glow around a luminous cool-porcelain center (`Gemini 流光`), paired with a matching deep nebula glass dark mode (`Gemini 极夜`) and bespoke aurora palettes across all 8 preset themes (`青岚极光`, `落日拿铁`, `星云鸢尾`, `朝霞樱雾`, `北极星幕`, `松林微光`).
+  - Lifted the account workspace (`.sheet`), sidebar (`.sidebar`), inline metrics capsule, popovers, right-side Account Inspector Drawer, and bottom Floating Batch Dock onto frosted translucent glass layers (`backdrop-filter: blur(18–22px)`) with crisp specular top highlights and soft cool atmospheric shadows — while keeping zero per-row `backdrop-filter` so 1,000+ account scrolling stays 60 FPS smooth.
+- **Focal Gemini Micro-Gradients & Refined Table Lustre** (`src/renderer/styles.css`, `src/renderer/renderer.js`, `src/renderer/index.html`, `src/renderer/i18n.js`):
+  - Upgraded primary focal CTAs (`+ 新增账号`, `导出 / AGY`, Inspector primary CTA, floating window fill buttons) and active sidebar navigation items to subtle Gemini blue→indigo→violet gradients, with custom accent override synchronization.
+  - Added gentle hover row gradient wash, ice-tinted `打开` & `2FA` micro-pills, gradient `Ultra` / `Pro` tier badges, and dual-stop gradient quota progress bars while preserving `v0.12.1`'s clean 2-layer header, 6-column 2-line layout, and full WCAG AA contrast.
+
 ## v0.12.1
 
 ### Complete UI Redesign — Obsidian Prism × Gemini Aesthetic

@@ -89,7 +89,7 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.1",
+  appVersion: "0.12.2",
   dpapiAvailable: false,
   defaultChrome: null,
   antigravityEnv: null,
@@ -198,14 +198,14 @@ let batchBirthdayRunning = false;
 let batchBirthdayAbort = false;
 
 const THEME_CATALOG = [
-  { id: "cobalt", name: "Gemini 瓷白", modeLabel: "浅色", isDark: false, accent: "#0b57d0", swatches: ["#ffffff", "#f0f4f9", "#0b57d0", "#d3e3fd"] },
-  { id: "jade", name: "青松薄荷", modeLabel: "浅色", isDark: false, accent: "#0f766e", swatches: ["#ffffff", "#eef4f0", "#0f766e", "#d5f0ea"] },
-  { id: "amber", name: "拿铁暖纸", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#fffefb", "#f3efe8", "#b45309", "#fdecd2"] },
-  { id: "iris", name: "鸢尾柔紫", modeLabel: "浅色", isDark: false, accent: "#6750a4", swatches: ["#ffffff", "#f1eff9", "#6750a4", "#eaddff"] },
-  { id: "rose", name: "浅桃绯樱", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#ffffff", "#f6eff1", "#b4234e", "#fce3eb"] },
-  { id: "obsidian", name: "Gemini 曜石", modeLabel: "深色", isDark: true, accent: "#a8c7fa", swatches: ["#131314", "#1e1f20", "#a8c7fa", "#81c995"] },
-  { id: "aurora", name: "靛蓝夜幕", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#12131a", "#1a1c26", "#a5b4fc", "#d0bcff"] },
-  { id: "nordic", name: "松青深林", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#11181a", "#172124", "#5eead4", "#7dd3fc"] },
+  { id: "cobalt", name: "Gemini 流光", modeLabel: "浅色", isDark: false, accent: "#2563eb", swatches: ["#f6f8fe", "#c4aeff", "#2563eb", "#7256f0"] },
+  { id: "jade", name: "青岚极光", modeLabel: "浅色", isDark: false, accent: "#0d7a6f", swatches: ["#f3faf7", "#70c6f8", "#0d7a6f", "#0e7490"] },
+  { id: "amber", name: "落日拿铁", modeLabel: "浅色", isDark: false, accent: "#b45309", swatches: ["#faf6f0", "#f8b872", "#b45309", "#b83929"] },
+  { id: "iris", name: "星云鸢尾", modeLabel: "浅色", isDark: false, accent: "#6346b8", swatches: ["#f6f4fd", "#a88cff", "#6346b8", "#8d42be"] },
+  { id: "rose", name: "朝霞樱雾", modeLabel: "浅色", isDark: false, accent: "#b4234e", swatches: ["#fcf6f8", "#f6a2ce", "#b4234e", "#9c2b82"] },
+  { id: "obsidian", name: "Gemini 极夜", modeLabel: "深色", isDark: true, accent: "#9cc2ff", swatches: ["#0e1017", "#1c1f2b", "#98c1ff", "#b8b8ff"] },
+  { id: "aurora", name: "北极星幕", modeLabel: "深色", isDark: true, accent: "#a5b4fc", swatches: ["#0d0f1b", "#1c1f33", "#a5b4fc", "#c4b5fd"] },
+  { id: "nordic", name: "松林微光", modeLabel: "深色", isDark: true, accent: "#5eead4", swatches: ["#0c1417", "#19262b", "#5eead4", "#7dd3fc"] },
 ];
 const THEME_BY_ID = new Map(THEME_CATALOG.map((t) => [t.id, t]));
 
@@ -228,16 +228,30 @@ function applyTheme(themeId, customAccent = "") {
   const root = document.documentElement;
   root.setAttribute("data-theme", meta.id);
 
-  const customVars = ["--accent", "--accent-strong", "--accent-soft", "--accent-border", "--accent-ink", "--accent-glow", "--cta-fg", "--kpi-1"];
+  const customVars = [
+    "--accent", "--accent-strong", "--accent-soft", "--accent-border",
+    "--accent-ink", "--accent-glow", "--accent-grad", "--accent-grad-hover",
+    "--active-grad", "--active-border", "--open-btn-fg", "--open-btn-bd",
+    "--cta-fg", "--kpi-1",
+  ];
   const rgb = hexToRgb(customAccent);
   if (rgb) {
     const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+    const darker = mixHex(rgb, meta.isDark ? -0.15 : -0.22);
+    const shifted = mixHex(rgb, meta.isDark ? 0.18 : -0.12);
+    const inkColor = meta.isDark ? mixHex(rgb, 0.45) : mixHex(rgb, -0.24);
     root.style.setProperty("--accent", customAccent);
-    root.style.setProperty("--accent-strong", mixHex(rgb, meta.isDark ? -0.15 : -0.22));
+    root.style.setProperty("--accent-strong", darker);
     root.style.setProperty("--accent-soft", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.18 : 0.12})`);
     root.style.setProperty("--accent-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.44 : 0.34})`);
-    root.style.setProperty("--accent-ink", meta.isDark ? mixHex(rgb, 0.45) : mixHex(rgb, -0.24));
+    root.style.setProperty("--accent-ink", inkColor);
     root.style.setProperty("--accent-glow", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.28 : 0.18})`);
+    root.style.setProperty("--accent-grad", `linear-gradient(135deg, ${customAccent} 0%, ${shifted} 100%)`);
+    root.style.setProperty("--accent-grad-hover", `linear-gradient(135deg, ${darker} 0%, ${customAccent} 100%)`);
+    root.style.setProperty("--active-grad", `linear-gradient(90deg, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.20 : 0.14}) 0%, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${meta.isDark ? 0.10 : 0.06}) 100%)`);
+    root.style.setProperty("--active-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.26)`);
+    root.style.setProperty("--open-btn-fg", inkColor);
+    root.style.setProperty("--open-btn-bd", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.30)`);
     root.style.setProperty("--cta-fg", lum > 0.62 ? "#0d131a" : "#ffffff");
     root.style.setProperty("--kpi-1", customAccent);
   } else {
@@ -2773,7 +2787,7 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.1";
+  state.appVersion = data.appVersion || "0.12.2";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);

@@ -203,10 +203,10 @@
 
   const DARK_THEMES = new Set(["obsidian", "aurora", "nordic"]);
   function applyFloatingTheme(themeId, customAccent) {
-    const id = String(themeId || "jade");
+    const id = String(themeId || "cobalt");
     const root = document.documentElement;
     root.setAttribute("data-theme", id);
-    const vars = ["--accent", "--accent-strong", "--accent-soft", "--accent-border", "--accent-ink", "--cta-fg"];
+    const vars = ["--accent", "--accent-strong", "--accent-grad", "--accent-grad-hover", "--accent-soft", "--accent-border", "--accent-ink", "--cta-fg"];
     const m = String(customAccent || "").trim().match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
     if (m) {
       const r = parseInt(m[1], 16), g = parseInt(m[2], 16), b = parseInt(m[3], 16);
@@ -216,8 +216,12 @@
         const v = f < 0 ? c * (1 + f) : c + (255 - c) * f;
         return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
       }).join("");
+      const darker = mix(isDark ? -0.15 : -0.22);
+      const shifted = mix(isDark ? 0.18 : -0.12);
       root.style.setProperty("--accent", customAccent);
-      root.style.setProperty("--accent-strong", mix(isDark ? -0.15 : -0.22));
+      root.style.setProperty("--accent-strong", darker);
+      root.style.setProperty("--accent-grad", `linear-gradient(135deg, ${customAccent} 0%, ${shifted} 100%)`);
+      root.style.setProperty("--accent-grad-hover", `linear-gradient(135deg, ${darker} 0%, ${customAccent} 100%)`);
       root.style.setProperty("--accent-soft", `rgba(${r}, ${g}, ${b}, ${isDark ? 0.18 : 0.12})`);
       root.style.setProperty("--accent-border", `rgba(${r}, ${g}, ${b}, ${isDark ? 0.44 : 0.34})`);
       root.style.setProperty("--accent-ink", isDark ? mix(0.45) : mix(-0.24));
