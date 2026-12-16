@@ -12,8 +12,9 @@ const VALID_AG = new Set(["unknown", "available", "needs_verification", "ineligi
 const VALID_AGE = new Set(["unknown", "verified", "needs_verification", "needs_birthday"]);
 const VALID_PAYMENT = new Set(["unknown", "has_profile", "no_profile"]);
 const VALID_CONSOLE_VERIFIED = new Set(["unknown", "unverified", "verified"]);
-const VALID_ENGINES = new Set(["chrome", "shardx"]);
+const VALID_ENGINES = new Set(["chrome", "shardx", "edge", "brave"]);
 const VALID_FAMILY_ROLES = new Set(["", "manager", "member"]);
+const VALID_FAMILY_SHARING = new Set(["unknown", "yes", "no"]);
 const VALID_USAGE_SOURCES = new Set(["manual", "csv", "rt_sync"]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -34,6 +35,7 @@ function defaultFields() {
     termsEffectiveDate: "",
     ageStatus: "unknown",
     paymentProfileStatus: "unknown",
+    paymentCountry: "",
     accountGroup: "",
     networkMode: "system",
     exitRegion: "",
@@ -58,6 +60,19 @@ function defaultFields() {
     familyGroupName: "",
     familyRole: "",
     familySlot: 0,
+    familyRemainingSlots: null,
+    familySharingEnabled: "unknown",
+    familyPendingInvites: [],
+    familyCheckedAt: "",
+    flowCredits: null,
+    flowTotalCredits: null,
+    flowResetAt: "",
+    flowTier: "",
+    flowCheckedAt: "",
+    colabCcu: null,
+    colabTier: "",
+    colabEligibleGpus: [],
+    colabCheckedAt: "",
   };
 }
 
@@ -172,6 +187,26 @@ function normalizeFields(raw) {
   const familyRole = VALID_FAMILY_ROLES.has(base.familyRole) ? base.familyRole : "";
   const slotRaw = Math.floor(Number(base.familySlot) || 0);
   const familySlot = slotRaw >= 1 && slotRaw <= 6 ? slotRaw : 0;
+  const remRaw = base.familyRemainingSlots;
+  const familyRemainingSlots = (remRaw === null || remRaw === undefined || remRaw === "")
+    ? null
+    : (Number.isFinite(Number(remRaw)) ? Math.max(0, Math.min(5, Math.floor(Number(remRaw)))) : null);
+  const familySharingEnabled = VALID_FAMILY_SHARING.has(base.familySharingEnabled) ? base.familySharingEnabled : "unknown";
+  const familyPendingInvites = Array.isArray(base.familyPendingInvites)
+    ? [...new Set(base.familyPendingInvites.map((e) => String(e || "").trim().toLowerCase()).filter((e) => e.includes("@")))]
+    : [];
+  const parseOptNum = (v, allowFloat = false) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return allowFloat ? Math.round(n * 100) / 100 : Math.floor(n);
+  };
+  const flowCredits = parseOptNum(base.flowCredits, false);
+  const flowTotalCredits = parseOptNum(base.flowTotalCredits, false);
+  const colabCcu = parseOptNum(base.colabCcu, true);
+  const colabEligibleGpus = Array.isArray(base.colabEligibleGpus)
+    ? [...new Set(base.colabEligibleGpus.map((g) => String(g || "").trim().toUpperCase()).filter(Boolean))]
+    : [];
   const consoleVerified = VALID_CONSOLE_VERIFIED.has(base.consoleVerified) ? base.consoleVerified : "unknown";
   const passRaw = Math.floor(Number(base.verifyPassCount) || 0);
   const verifyPassCount = Number.isFinite(passRaw) && passRaw > 0 ? Math.min(99, passRaw) : 0;
@@ -189,6 +224,7 @@ function normalizeFields(raw) {
     termsEffectiveDate: normalizeDate("条款生效日", base.termsEffectiveDate),
     ageStatus,
     paymentProfileStatus,
+    paymentCountry: String(base.paymentCountry || "").trim(),
     accountGroup: String(base.accountGroup || "").trim(),
     networkMode,
     exitRegion: String(base.exitRegion || "").trim(),
@@ -213,6 +249,19 @@ function normalizeFields(raw) {
     familyGroupName: String(base.familyGroupName || "").trim(),
     familyRole,
     familySlot,
+    familyRemainingSlots,
+    familySharingEnabled,
+    familyPendingInvites,
+    familyCheckedAt: String(base.familyCheckedAt || "").trim(),
+    flowCredits,
+    flowTotalCredits,
+    flowResetAt: String(base.flowResetAt || "").trim(),
+    flowTier: String(base.flowTier || "").trim(),
+    flowCheckedAt: String(base.flowCheckedAt || "").trim(),
+    colabCcu,
+    colabTier: String(base.colabTier || "").trim(),
+    colabEligibleGpus,
+    colabCheckedAt: String(base.colabCheckedAt || "").trim(),
   };
 }
 
@@ -342,6 +391,9 @@ const ACCOUNT_HEADER_MAP = {
   antigravity_checked_on: "antigravityCheckedOn", "antigravity核对日期": "antigravityCheckedOn", "反重力核对日期": "antigravityCheckedOn",
   age_status: "ageStatus", agestatus: "ageStatus", "年龄状态": "ageStatus", "年龄验证": "ageStatus",
   payment_profile_status: "paymentProfileStatus", paymentprofilestatus: "paymentProfileStatus", "付款资料": "paymentProfileStatus", "付款资料状态": "paymentProfileStatus",
+  payment_country: "paymentCountry", paymentcountry: "paymentCountry", "支付国家": "paymentCountry", "付款国家": "paymentCountry",
+  flow_credits: "flowCredits", flowcredits: "flowCredits", "flow积分": "flowCredits",
+  colab_ccu: "colabCcu", colabccu: "colabCcu", "colab算力": "colabCcu",
   account_group: "accountGroup", accountgroup: "accountGroup", "账号分组": "accountGroup", "自定义分组": "accountGroup",
   console_verified: "consoleVerified", consoleverified: "consoleVerified", "一验状态": "consoleVerified", "console一验": "consoleVerified",
   verify_pass_count: "verifyPassCount", verifypasscount: "verifyPassCount", "已过验证轮次": "verifyPassCount",
@@ -477,6 +529,17 @@ function parseAccountsCsv(csvText) {
           case "antigravityState": patch.antigravityState = parseEnumAg(val); break;
           case "ageStatus": patch.ageStatus = parseEnumAge(val); break;
           case "paymentProfileStatus": patch.paymentProfileStatus = parseEnumPayment(val); break;
+          case "paymentCountry": patch.paymentCountry = String(val || "").trim(); break;
+          case "flowCredits": {
+            const s = String(val ?? "").trim();
+            patch.flowCredits = s === "" ? null : (Number.isFinite(Number(s)) ? Math.max(0, Math.floor(Number(s))) : null);
+            break;
+          }
+          case "colabCcu": {
+            const s = String(val ?? "").trim();
+            patch.colabCcu = s === "" ? null : (Number.isFinite(Number(s)) ? Math.max(0, Math.round(Number(s) * 100) / 100) : null);
+            break;
+          }
           case "accountGroup": patch.accountGroup = String(val || "").trim(); break;
           case "consoleVerified": patch.consoleVerified = parseEnumConsoleVerified(val); break;
           case "verifyPassCount": {
@@ -947,7 +1010,7 @@ function createStore(directory) {
     const twoFaText = { unknown: "未核对", enabled: "已开启", disabled: "未开启" };
     const headers = [
       "账号", "名称", "标签", "备注", "地区", "网络方式", "出口地区", "启动页",
-      "反重力状态", "反重力核对日期", "授权状态", "辅助邮箱", "两步验证", "订阅", "订阅到期日", "核对日期", "ageStatus", "paymentProfileStatus", "accountGroup", "consoleVerified", "verifyPassCount",
+      "反重力状态", "反重力核对日期", "授权状态", "辅助邮箱", "两步验证", "订阅", "订阅到期日", "核对日期", "ageStatus", "paymentProfileStatus", "paymentCountry", "accountGroup", "consoleVerified", "verifyPassCount", "flowCredits", "colabCcu",
     ];
     const lines = [headers.join(",")];
     for (const acc of list()) {
@@ -970,9 +1033,12 @@ function createStore(directory) {
         acc.checkedOn,
         acc.ageStatus || "unknown",
         acc.paymentProfileStatus || "unknown",
+        acc.paymentCountry || "",
         acc.accountGroup || "",
         acc.consoleVerified || "unknown",
         String(Number(acc.verifyPassCount) || 0),
+        acc.flowCredits == null ? "" : String(acc.flowCredits),
+        acc.colabCcu == null ? "" : String(acc.colabCcu),
       ];
       lines.push(cols.map(escapeCsvCell).join(","));
     }
@@ -1144,7 +1210,9 @@ function createStore(directory) {
 
   function profileDirectory(id, engine = "chrome") {
     if (!UUID_RE.test(String(id || ""))) throw new Error("账号标识无效。");
-    return path.join(profilesRoot(), engine === "shardx" ? `${id}--shardx` : id);
+    const eng = String(engine || "chrome").trim().toLowerCase();
+    const suffix = eng === "shardx" || eng === "edge" || eng === "brave" ? `--${eng}` : "";
+    return path.join(profilesRoot(), `${id}${suffix}`);
   }
 
   function close() {

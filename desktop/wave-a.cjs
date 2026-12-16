@@ -470,6 +470,169 @@ function matchEmailListAgainstAccounts(emails, existingAccounts = []) {
   };
 }
 
+function normalizeRegionToken(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (/(?:^|\b)us(?:\b|$)|united states|美国|america/.test(s)) return "US";
+  if (/(?:^|\b)jp(?:\b|$)|japan|日本/.test(s)) return "JP";
+  if (/(?:^|\b)sg(?:\b|$)|singapore|新加坡/.test(s)) return "SG";
+  if (/(?:^|\b)(?:gb|uk)(?:\b|$)|united kingdom|英国/.test(s)) return "GB";
+  if (/(?:^|\b)tw(?:\b|$)|taiwan|台湾/.test(s)) return "TW";
+  if (/(?:^|\b)hk(?:\b|$)|hong kong|香港/.test(s)) return "HK";
+  if (/(?:^|\b)kr(?:\b|$)|korea|韩国/.test(s)) return "KR";
+  if (/(?:^|\b)de(?:\b|$)|germany|德国/.test(s)) return "DE";
+  if (/(?:^|\b)fr(?:\b|$)|france|法国/.test(s)) return "FR";
+  if (/(?:^|\b)ca(?:\b|$)|canada|加拿大/.test(s)) return "CA";
+  if (/(?:^|\b)au(?:\b|$)|australia|澳大利亚/.test(s)) return "AU";
+  if (/(?:^|\b)nl(?:\b|$)|netherlands|荷兰/.test(s)) return "NL";
+  return s.toUpperCase();
+}
+
+function extractHostFromProxyUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const withProto = /^[a-z0-9+.-]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+    return new URL(withProto).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Wave B — 代理一键故障转移规划（纯逻辑，零网络 IO）：
+ * 识别绑定了失联代理（deadProxyIds）或可选 AGY 跨号冲突代理的账号，
+ * 从健康代理池中按「同国家优先 → 未被他号 AGY 导过优先 → 动态负载最低 → 延迟最低」规划替换方案。
+ */
+function planProxyFailover({
+  accounts = [],
+  pool = [],
+  usedHosts = {},
+  deadProxyIds = [],
+  options = {},
+} = {}) {
+  const accList = Array.isArray(accounts) ? accounts : [];
+  const poolList = Array.isArray(pool) ? pool : [];
+  const deadSet = new Set(Array.isArray(deadProxyIds) ? deadProxyIds.map((x) => String(x || "").trim()) : []);
+  const opts = {
+    includeDead: options.includeDead !== false,
+    includeAgyConflict: Boolean(options.includeAgyConflict),
+    preferSameRegion: options.preferSameRegion !== false,
+    avoidAgyUsed: options.avoidAgyUsed !== false,
+    accountIds: Array.isArray(options.accountIds) && options.accountIds.length > 0
+      ? new Set(options.accountIds.map((id) => String(id || "").trim()))
+      : null,
+  };
+
+  const poolById = new Map();
+  const dynamicLoad = new Map();
+  for (const p of poolList) {
+    if (!p?.id) continue;
+    poolById.set(p.id, p);
+    dynamicLoad.set(p.id, 0);
+  }
+
+  let totalBound = 0;
+  for (const acc of accList) {
+    if (acc?.networkMode === "proxy" && acc.proxyId && dynamicLoad.has(acc.proxyId)) {
+      totalBound += 1;
+      dynamicLoad.set(acc.proxyId, dynamicLoad.get(acc.proxyId) + 1);
+    }
+  }
+
+  function isHostUsedByOther(host, account) {
+    if (!host) return false;
+    const rec = usedHosts && typeof usedHosts === "object" ? usedHosts[host] : null;
+    if (!rec) return false;
+    const recEmail = String(rec.email || "").trim().toLowerCase();
+    const accEmail = String(account?.email || "").trim().toLowerCase();
+    if (recEmail && accEmail && recEmail === accEmail) return false;
+    if (rec.accountId && account?.id && rec.accountId === account.id) return false;
+    return true;
+  }
+
+  const healthyPool = poolList.filter((p) => {
+    if (!p?.id) return false;
+    if (deadSet.has(p.id)) return false;
+    if (p.lastOk === false || p.lastStatus === "error" || p.lastStatus === "failed") return false;
+    return true;
+  });
+
+  const items = [];
+  for (const acc of accList) {
+    if (acc?.networkMode !== "proxy" || !acc.proxyId) continue;
+    if (opts.accountIds && !opts.accountIds.has(acc.id)) continue;
+
+    const oldProxy = poolById.get(acc.proxyId) || null;
+    const oldHost = oldProxy ? (String(oldProxy.host || "").trim().toLowerCase() || extractHostFromProxyUrl(oldProxy.url || oldProxy.maskedUrl || "")) : "";
+    const isDead = deadSet.has(acc.proxyId) || !oldProxy || oldProxy.lastOk === false;
+    const isAgyConflict = opts.includeAgyConflict && Boolean(oldHost && isHostUsedByOther(oldHost, acc));
+
+    if (!((opts.includeDead && isDead) || isAgyConflict)) continue;
+
+    const reasons = [];
+    if (isDead) reasons.push(oldProxy ? "代理失联" : "节点已删");
+    if (isAgyConflict) reasons.push("IP已被他号导AGY");
+
+    const desiredRegion = normalizeRegionToken(oldProxy?.exitRegion || acc.exitRegion || "");
+
+    const candidates = healthyPool
+      .filter((p) => p.id !== acc.proxyId)
+      .map((p) => {
+        const host = String(p.host || "").trim().toLowerCase() || extractHostFromProxyUrl(p.url || p.maskedUrl || "");
+        const agyConflict = Boolean(host && isHostUsedByOther(host, acc));
+        const pRegion = normalizeRegionToken(p.exitRegion || "");
+        const regionMatched = Boolean(desiredRegion && pRegion && desiredRegion === pRegion);
+        const load = dynamicLoad.get(p.id) || 0;
+        const latency = Number.isFinite(Number(p.lastLatencyMs)) && Number(p.lastLatencyMs) > 0
+          ? Number(p.lastLatencyMs)
+          : 99999;
+        return { proxy: p, host, agyConflict, regionMatched, load, latency };
+      })
+      .filter((c) => !(opts.avoidAgyUsed && c.agyConflict))
+      .sort((a, b) => {
+        if (opts.preferSameRegion && a.regionMatched !== b.regionMatched) return a.regionMatched ? -1 : 1;
+        if (a.agyConflict !== b.agyConflict) return a.agyConflict ? 1 : -1;
+        if (a.load !== b.load) return a.load - b.load;
+        return a.latency - b.latency;
+      });
+
+    const chosen = candidates[0] || null;
+    if (chosen) {
+      dynamicLoad.set(chosen.proxy.id, (dynamicLoad.get(chosen.proxy.id) || 0) + 1);
+      if (dynamicLoad.has(acc.proxyId)) {
+        dynamicLoad.set(acc.proxyId, Math.max(0, (dynamicLoad.get(acc.proxyId) || 0) - 1));
+      }
+    }
+
+    items.push({
+      accountId: acc.id,
+      email: acc.email,
+      accountGroup: String(acc.accountGroup || "").trim(),
+      oldProxyId: acc.proxyId,
+      oldProxyLabel: oldProxy?.name || acc.proxyLabel || oldHost || acc.proxyId,
+      oldHost,
+      oldExitRegion: oldProxy?.exitRegion || acc.exitRegion || "",
+      reason: reasons.join(" / "),
+      newProxyId: chosen ? chosen.proxy.id : "",
+      newProxyLabel: chosen ? chosen.proxy.name : "",
+      newHost: chosen ? chosen.host : "",
+      newExitRegion: chosen ? (chosen.proxy.exitRegion || "") : "",
+      regionMatched: chosen ? chosen.regionMatched : false,
+    });
+  }
+
+  const replaceableCount = items.filter((i) => Boolean(i.newProxyId)).length;
+  return {
+    totalBound,
+    healthyPoolCount: healthyPool.length,
+    affectedCount: items.length,
+    replaceableCount,
+    unreplaceableCount: items.length - replaceableCount,
+    items,
+  };
+}
+
 module.exports = {
   evaluateProxyReclaim,
   summarizeProxyPoolLoad,
@@ -478,4 +641,6 @@ module.exports = {
   extractEmailsFromXlsxBuffer,
   extractEmailsFromBuffer,
   matchEmailListAgainstAccounts,
+  planProxyFailover,
+  normalizeRegionToken,
 };

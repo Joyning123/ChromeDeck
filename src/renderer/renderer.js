@@ -70,7 +70,7 @@ const state = {
   view: (() => {
     try {
       const saved = localStorage.getItem("caw.view") || "all";
-      const valid = new Set(["all", "verified", "rt_ready", "running", "unverified_sms", "unverified_face", "unverified_qr", "review", "banned", "payment_has", "payment_none", "family_manager", "family_member", "tier_ultra", "tier_pro", "tier_free", "tag", "custom_group"]);
+      const valid = new Set(["all", "verified", "rt_ready", "running", "unverified_sms", "unverified_face", "unverified_qr", "review", "banned", "family_workbench", "payment_has", "payment_none", "family_manager", "family_member", "tier_ultra", "tier_pro", "tier_free", "tag", "custom_group"]);
       return valid.has(saved) ? saved : "all";
     } catch { return "all"; }
   })(),
@@ -89,12 +89,16 @@ const state = {
     try { return localStorage.getItem("caw.uiLanguage") === "en-US" ? "en-US" : "zh-CN"; } catch { return "zh-CN"; }
   })(),
   minimalMode: false,
-  appVersion: "0.12.5",
+  appVersion: "0.13.0",
   dpapiAvailable: false,
   defaultChrome: null,
+  installedBrowsers: null,
   antigravityEnv: null,
   extensions: null,
   latestRelease: null,
+  showCreditsBadges: true,
+  creditsFilter: "",
+  probingCredits: new Set(),
   density: (() => {
     try { return localStorage.getItem("caw.density") === "compact" ? "compact" : "comfortable"; } catch { return "comfortable"; }
   })(),
@@ -120,7 +124,7 @@ const state = {
   sort: (() => {
     try {
       const s = localStorage.getItem("caw.sort") || "imported_desc";
-      const valid = new Set(["imported_desc", "imported_asc", "email_asc", "stale_first", "recent_open", "expiry_soon", "quota_low", "quota_high"]);
+      const valid = new Set(["imported_desc", "imported_asc", "email_asc", "stale_first", "recent_open", "expiry_soon", "quota_low", "quota_high", "flow_high", "colab_high"]);
       return valid.has(s) ? s : "imported_desc";
     } catch { return "imported_desc"; }
   })(),
@@ -814,6 +818,10 @@ function matchesQuery(account) {
   return query.split(/\s+/).every((term) => haystack.includes(term));
 }
 
+function hasCreditValue(v) {
+  return v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0;
+}
+
 function matchesFilters(account) {
   const tags = Array.isArray(account.tags) ? account.tags : [];
   if (state.statusFilter) {
@@ -873,6 +881,15 @@ function matchesFilters(account) {
     }
   }
   if (state.notesOnly && !String(account.notes || "").trim()) return false;
+  if (state.creditsFilter) {
+    const hasFlow = hasCreditValue(account.flowCredits) && Number(account.flowCredits) > 0;
+    const hasColab = hasCreditValue(account.colabCcu) && Number(account.colabCcu) > 0;
+    const checked = hasCreditValue(account.flowCredits) || hasCreditValue(account.colabCcu);
+    if (state.creditsFilter === "flow_has" && !hasFlow) return false;
+    if (state.creditsFilter === "colab_has" && !hasColab) return false;
+    if (state.creditsFilter === "checked" && !checked) return false;
+    if (state.creditsFilter === "unchecked" && checked) return false;
+  }
   const region = account.region ? "region:" + account.region : "missing";
   if (state.region && state.region !== region) return false;
   const date = account.subscriptionExpires;
@@ -935,6 +952,18 @@ function sortAccounts(list) {
         const qb = minQuotaScore(b);
         const va = qa == null ? -1 : qa;
         const vb = qb == null ? -1 : qb;
+        return vb !== va ? vb - va : cmpEmail(a, b);
+      });
+    case "flow_high":
+      return arr.sort((a, b) => {
+        const va = hasCreditValue(a.flowCredits) ? Number(a.flowCredits) : -1;
+        const vb = hasCreditValue(b.flowCredits) ? Number(b.flowCredits) : -1;
+        return vb !== va ? vb - va : cmpEmail(a, b);
+      });
+    case "colab_high":
+      return arr.sort((a, b) => {
+        const va = hasCreditValue(a.colabCcu) ? Number(a.colabCcu) : -1;
+        const vb = hasCreditValue(b.colabCcu) ? Number(b.colabCcu) : -1;
         return vb !== va ? vb - va : cmpEmail(a, b);
       });
     default:
@@ -1117,6 +1146,7 @@ function renderActiveFilterChips() {
   syncHasVal("family-role-filter", state.familyRoleFilter);
   syncHasVal("custom-group-filter", state.customGroupFilter);
   syncHasVal("tag-filter", state.tagFilter);
+  syncHasVal("credits-filter", state.creditsFilter);
 
   if (state.statusFilter) chips.push({ text: `状态：${selectLabel("status-filter")}`, clear: () => { state.statusFilter = ""; if (byId("status-filter")) byId("status-filter").value = ""; } });
   if (state.region) chips.push({ text: `地区：${state.region}`, clear: () => { state.region = ""; if (byId("region-filter")) byId("region-filter").value = ""; } });
@@ -1313,6 +1343,9 @@ function renderNavigation() {
   setCount("unverified-qr-count", unverifiedQrCount);
   setCount("review-count", reviewCount);
   setCount("banned-count", bannedCount);
+  const revitalizableMothers = state.accounts.filter((a) => isTierUltra(a) && a.antigravityState === "restricted").length;
+  const carpoolBadgeEl = byId("carpool-revitalizable-count");
+  if (carpoolBadgeEl) carpoolBadgeEl.textContent = String(revitalizableMothers > 0 ? revitalizableMothers : ultraCount);
   setCount("payment-has-count", paymentHasCount);
   setCount("payment-none-count", paymentNoneCount);
   setCount("family-manager-count", familyMgrCount);
@@ -1469,7 +1502,7 @@ function renderNavigation() {
     const hasActiveFilter = Boolean(
       state.query || state.listFilter || state.region || state.expiry || state.notesOnly ||
       state.statusFilter || state.paymentFilter || state.subscriptionFilter ||
-      state.familyRoleFilter || state.customGroupFilter || state.tagFilter,
+      state.familyRoleFilter || state.customGroupFilter || state.tagFilter || state.creditsFilter,
     );
     resetBtn.hidden = !hasActiveFilter;
   }
@@ -2257,11 +2290,14 @@ function appendAccount(row, account) {
     metaParts.push(fgSpan);
   }
   if (account.paymentProfileStatus === "has_profile") {
-    const payLink = button("已建付款", "meta-link", (e) => {
+    const payLabel = account.paymentCountry ? `付款:${account.paymentCountry}` : "已建付款";
+    const payLink = button(payLabel, "meta-link", (e) => {
       e.stopPropagation();
       openAccountUrl(account, PAYMENTS_SETTINGS_URL, "Google 付款资料页");
     });
-    payLink.title = "点击打开 Google 付款资料页";
+    payLink.title = account.paymentCountry
+      ? `Google 支付资料国家：${account.paymentCountry}（家庭组匹配依据，点击打开付款资料页）`
+      : "点击打开 Google 付款资料页";
     metaParts.push(payLink);
   } else if (account.paymentProfileStatus === "no_profile") {
     metaParts.push(node("span", "无付款"));
@@ -2362,6 +2398,30 @@ function appendAccount(row, account) {
   }
 
   if (row2.childNodes.length > 0) entStack.append(row2);
+  if (state.showCreditsBadges) {
+    const hasF = hasCreditValue(account.flowCredits);
+    const hasC = hasCreditValue(account.colabCcu);
+    if (hasF || hasC) {
+      const fc = Number(account.flowCredits);
+      const cc = Number(account.colabCcu);
+      const cRow = node("div", "", "credits-micro-row");
+      if (hasF) {
+        const fText = account.flowTotalCredits > 0 ? `Flow ${fc}/${account.flowTotalCredits}` : `Flow ${fc}`;
+        const fp = node("span", fText, "credit-pill is-flow");
+        fp.title = `Google Flow 剩余视频积分：${fText}${account.flowTier ? ` · ${account.flowTier}` : ""}`;
+        cRow.append(fp);
+      }
+      if (hasC) {
+        const gpus = Array.isArray(account.colabEligibleGpus) && account.colabEligibleGpus.length
+          ? ` (${account.colabEligibleGpus.slice(0, 2).join("/")})`
+          : "";
+        const cp = node("span", `Colab ${cc} CCU`, "credit-pill is-colab");
+        cp.title = `Google Colab 算力余额：${cc} CCU · ${account.colabTier || "Free"}${gpus}`;
+        cRow.append(cp);
+      }
+      entStack.append(cRow);
+    }
+  }
   service.append(entStack);
 
   // 4. 代理出口列（去框 2 行极简呈现）
@@ -2478,9 +2538,7 @@ function appendAccount(row, account) {
   const opening = state.opening.has(account.id);
   const closing = state.closing.has(account.id);
   const verifying = state.verifying.has(account.id);
-  const engineReady = account.browserEngine === "shardx"
-    ? Boolean(state.shardxRuntime?.available)
-    : state.chromeAvailable;
+  const engineReady = isEngineReady(account.browserEngine);
 
   if (running) {
     const closeBtn = button(closing ? "关闭中" : "关闭", "act-btn act-close", (e) => {
@@ -2496,9 +2554,7 @@ function appendAccount(row, account) {
       openAccount(account);
     });
     openBtn.disabled = opening || closing || verifying || !engineReady;
-    openBtn.title = account.browserEngine === "shardx"
-      ? `打开 ${account.email} 的 ShardX 指纹浏览器`
-      : `打开 ${account.email} 的独立 Chrome`;
+    openBtn.title = `打开 ${account.email} 的 ${engineLabel(account.browserEngine)}`;
     stack.append(openBtn);
   }
 
@@ -2584,6 +2640,7 @@ function render() {
     unverified_qr: "仅扫码验证",
     review: "待核对",
     banned: "已封号账号",
+    family_workbench: "家庭组拼车工作台",
     payment_has: "已有付款资料",
     payment_none: "无付款资料",
     family_manager: "家庭组母号",
@@ -2595,6 +2652,18 @@ function render() {
     tag: state.tag,
   };
   byId("view-title").textContent = heading[state.view] || "全部账号";
+  const isFamilyWorkbench = state.view === "family_workbench";
+  const accPane = byId("accounts-workspace-pane");
+  const fwPane = byId("family-workbench-view");
+  if (accPane) accPane.hidden = isFamilyWorkbench;
+  if (fwPane) fwPane.hidden = !isFamilyWorkbench;
+  const dockEl = byId("batch-select-bar");
+  if (isFamilyWorkbench) {
+    if (dockEl) dockEl.hidden = true;
+    byId("view-count").textContent = "按支付资料匹配 · 与反重力地区独立";
+    if (typeof renderFamilyWorkbench === "function") renderFamilyWorkbench();
+    return;
+  }
   const famToggle = byId("family-view-toggle");
   if (famToggle) famToggle.classList.toggle("is-active", state.familyView);
   const filtered = filteredAccounts();
@@ -2827,11 +2896,17 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.12.5";
+  state.appVersion = data.appVersion || "0.13.0";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
   state.defaultChrome = data.defaultChrome || null;
+  state.installedBrowsers = data.installedBrowsers || null;
+  state.showCreditsBadges = state.settings.showCreditsBadges !== false;
+  if (byId("toggle-credits-badges")) byId("toggle-credits-badges").checked = state.showCreditsBadges;
+  if (byId("dcb-target-browser")) {
+    byId("dcb-target-browser").value = state.settings.defaultBrowserTarget || state.defaultChrome?.browserKind || "chrome";
+  }
   state.antigravityEnv = data.antigravityEnv || null;
   state.extensions = data.extensions || null;
   state.minimalMode = Boolean(state.settings.minimalMode);
@@ -3601,6 +3676,8 @@ function clearFilters() {
   state.familyRoleFilter = "";
   state.customGroupFilter = "";
   state.tagFilter = "";
+  state.creditsFilter = "";
+  if (byId("credits-filter")) byId("credits-filter").value = "";
   state.notesOnly = false;
   state.expiry = "";
   byId("search").value = "";
@@ -4162,9 +4239,21 @@ function openSettingsDialog() {
   byId("set-vary-window").checked = cfg.varyWindowSize !== false;
   byId("set-match-lang").checked = Boolean(cfg.matchRegionLang);
   byId("set-chrome-path").value = cfg.chromePath || "";
+  if (byId("set-edge-path")) byId("set-edge-path").value = cfg.edgePath || "";
+  if (byId("set-brave-path")) byId("set-brave-path").value = cfg.bravePath || "";
   byId("set-fp-seed").checked = Boolean(cfg.enableFingerprintSeed);
   byId("set-default-engine").value = cfg.defaultNewAccountEngine || "chrome";
+  if (byId("set-default-browser-target")) {
+    byId("set-default-browser-target").value = cfg.defaultBrowserTarget || "chrome";
+  }
   byId("set-shardx-path").value = cfg.shardxPath || "";
+  const detCard = byId("set-browsers-detect-card");
+  if (detCard && state.installedBrowsers) {
+    const b = state.installedBrowsers;
+    const fmt = (entry) => (entry?.installed ? `✓ ${entry.label}` : `✗ ${entry?.label || "未安装"}`);
+    detCard.textContent = `本机内核探测：${fmt(b.chrome)} · ${fmt(b.edge)} · ${fmt(b.brave)} · ${fmt(b.shardx)}`;
+    detCard.classList.remove("is-missing");
+  }
   if (byId("set-auto-quota-enabled")) {
     byId("set-auto-quota-enabled").checked = cfg.autoQuotaEnabled !== false;
     byId("set-auto-quota-min").value = String(cfg.autoQuotaIntervalMin || 8);
@@ -4225,8 +4314,11 @@ async function saveGlobalSettings(event) {
       varyWindowSize: byId("set-vary-window").checked,
       matchRegionLang: byId("set-match-lang").checked,
       chromePath: byId("set-chrome-path").value.trim(),
+      edgePath: byId("set-edge-path") ? byId("set-edge-path").value.trim() : "",
+      bravePath: byId("set-brave-path") ? byId("set-brave-path").value.trim() : "",
       enableFingerprintSeed: byId("set-fp-seed").checked,
       defaultNewAccountEngine: byId("set-default-engine").value || "chrome",
+      defaultBrowserTarget: byId("set-default-browser-target") ? byId("set-default-browser-target").value : "chrome",
       shardxPath: byId("set-shardx-path").value.trim(),
       autoQuotaEnabled: byId("set-auto-quota-enabled") ? byId("set-auto-quota-enabled").checked : true,
       autoQuotaIntervalMin: byId("set-auto-quota-min") ? Math.max(2, Math.min(120, Number(byId("set-auto-quota-min").value) || 8)) : 8,
@@ -8576,9 +8668,7 @@ function renderInspector() {
 
   // 1. 高频快捷操作区（macOS 拼色胶囊网格）
   const actGrid = node("div", "", "insp-actions-grid");
-  const engineReady = account.browserEngine === "shardx"
-    ? Boolean(state.shardxRuntime?.available)
-    : state.chromeAvailable;
+  const engineReady = isEngineReady(account.browserEngine);
   const openBtn = button(running ? "关闭浏览器" : "打开浏览器", "insp-act" + (running ? " is-danger" : " is-primary"), () => (running ? closeAccount(account) : openAccount(account)));
   openBtn.disabled = !running && !engineReady;
   actGrid.append(openBtn);
@@ -8633,7 +8723,9 @@ function renderInspector() {
   pBtn.disabled = state.probingProfile.has(account.id) || !engineReady;
   const fBtn = button(state.probingFamily.has(account.id) ? "探测中…" : "查家庭", "text-button", () => probeFamilyGroupForAccount(account));
   fBtn.disabled = state.probingFamily.has(account.id) || !engineReady;
-  probeTools.append(pBtn, fBtn);
+  const cBtn = button(state.probingCredits.has(account.id) ? "测积分中…" : "测积分", "text-button", () => probeCreditsForAccount(account));
+  cBtn.disabled = state.probingCredits.has(account.id) || !engineReady;
+  probeTools.append(pBtn, fBtn, cBtn);
   infoHead.append(probeTools);
   infoSec.append(infoHead);
 
@@ -8652,11 +8744,27 @@ function renderInspector() {
   const tierVal = rtSum?.tierLabel || account.subscription || "普通账号";
   const tierPillCls = /ultra/i.test(tierVal) ? "tier-badge is-ultra" : (/\bpro\b/i.test(tierVal) ? "tier-badge is-pro" : "");
   addKv("订阅等级", tierVal, tierPillCls);
-  addKv("关联地区", account.region || "未检测");
+  addKv("关联地区（反重力）", account.region || "未检测");
   addKv("账号分组", account.accountGroup || "未分组");
-  addKv("付款资料", account.paymentProfileStatus === "has_profile" ? "已建付款资料" : (account.paymentProfileStatus === "no_profile" ? "无付款资料" : "未检测"));
-  addKv("家庭组", account.familyGroupName || account.familyGroupId ? `${account.familyRole === "manager" ? "母号" : "子号"} · ${account.familyGroupName || account.familyGroupId}` : "未入组");
-  addKv("浏览器引擎", account.browserEngine === "shardx" ? "ShardX 指纹内核 158" : "独立 Chrome");
+  const payText = account.paymentProfileStatus === "has_profile"
+    ? `有付款资料${account.paymentCountry ? ` (${account.paymentCountry})` : " (国家待查)"}`
+    : (account.paymentProfileStatus === "no_profile" ? "无付款资料（万能白卡 · 可进任意家庭组）" : "未检测");
+  addKv("付款资料（家庭组）", payText);
+  const famSlotInfo = Number.isInteger(account.familyRemainingSlots) && account.familyRemainingSlots >= 0
+    ? ` · 剩 ${account.familyRemainingSlots} 位`
+    : "";
+  addKv("家庭组", account.familyGroupName || account.familyGroupId ? `${account.familyRole === "manager" ? "母号" : "子号"} · ${account.familyGroupName || account.familyGroupId}${famSlotInfo}` : "未入组");
+  const hasFlowVal = hasCreditValue(account.flowCredits);
+  const flowVal = hasFlowVal
+    ? `${account.flowCredits}${account.flowTotalCredits > 0 ? ` / ${account.flowTotalCredits}` : ""} 积分${account.flowTier ? ` (${account.flowTier})` : ""}`
+    : "未检测";
+  addKv("Google Flow 积分", flowVal, hasFlowVal && Number(account.flowCredits) > 0 ? "credit-pill is-flow" : "");
+  const hasColabVal = hasCreditValue(account.colabCcu);
+  const colabVal = hasColabVal
+    ? `${account.colabCcu} CCU · ${account.colabTier || "Free"}${(account.colabEligibleGpus || []).length ? ` (${account.colabEligibleGpus.join("/")})` : ""}`
+    : "未检测";
+  addKv("Google Colab 算力", colabVal, hasColabVal && Number(account.colabCcu) > 0 ? "credit-pill is-colab" : "");
+  addKv("浏览器引擎", engineLabel(account.browserEngine));
   addKv("最近打开", account.lastOpenedAt ? localizedDate.format(new Date(account.lastOpenedAt)) : "从未打开");
   addKv("代理出口", account.networkMode === "proxy" ? `${poolEntry?.name || "独立代理"}${poolEntry?.host ? ` (${poolEntry.host})` : ""}` : (connection[account.networkMode] || "跟随系统"));
   if (account.recoveryEmail) addKv("辅助邮箱", account.recoveryEmail);
@@ -8681,8 +8789,9 @@ function renderInspector() {
   // 5. macOS 弹窗底栏
   const footBar = node("div", "", "mac-modal-footer");
   const footLeft = node("div", "", "mac-foot-left");
+  const dcLabel = currentDefaultBrowserLabel();
   const isDc = Boolean(state.defaultChrome?.active && state.defaultChrome.activeAccountId === account.id);
-  const dcBtn = button(isDc ? "恢复原默认 Chrome" : "设为默认 Chrome", "insp-act", () => (isDc ? restoreDefaultChrome(true) : activateDefaultChromeFor(account)));
+  const dcBtn = button(isDc ? `恢复原默认 ${dcLabel}` : `设为默认 ${dcLabel}`, "insp-act", () => (isDc ? restoreDefaultChrome(true) : activateDefaultChromeFor(account)));
   const delBtn = button("删除账号", "insp-act is-danger", () => {
     closeInspector();
     state.editing = account;
@@ -8760,75 +8869,85 @@ function renderDefaultChromeBanner() {
   const banner = byId("default-chrome-banner");
   if (!banner) return;
   const dc = state.defaultChrome;
+  const targetKind = state.settings?.defaultBrowserTarget || dc?.browserKind || "chrome";
+  if (byId("dcb-target-browser")) byId("dcb-target-browser").value = targetKind;
   if (!dc || !dc.active) {
     banner.hidden = true;
     return;
   }
-  const sysDef = dc.systemDefaultBrowser || { isChrome: true, name: "" };
+  const bLabel = dc.browserLabel || currentDefaultBrowserLabel();
+  const sysDef = dc.systemDefaultBrowser || { isChrome: true, name: "", browserKind: "chrome" };
+  const matchesSys = sysDef.browserKind ? sysDef.browserKind === (dc.browserKind || "chrome") : Boolean(sysDef.isChrome);
   const setDefBtn = byId("dcb-set-default-app");
-  if (setDefBtn) setDefBtn.hidden = Boolean(sysDef.isChrome);
-  byId("dcb-text").textContent = `★ 默认 Chrome 已接管：${dc.activeEmail || dc.activeAccountId}`;
-  byId("dcb-sub").textContent = !sysDef.isChrome && sysDef.name
-    ? `⚠ 当前 Windows 系统默认浏览器是 ${sysDef.name}（非 Chrome），外部链接仍会用 ${sysDef.name} 打开；可点「打开 Chrome 验证」或「设为系统默认应用」。`
-    : `原系统默认 Chrome 数据已原子备份至 ${dc.originBackupPath || "兄弟目录"}，可点「打开 Chrome 验证」查看登录态或随时无损恢复。`;
+  if (setDefBtn) setDefBtn.hidden = Boolean(matchesSys);
+  byId("dcb-text").textContent = `★ 默认 ${bLabel} 已接管：${dc.activeEmail || dc.activeAccountId}`;
+  byId("dcb-sub").textContent = !matchesSys && sysDef.name
+    ? `⚠ 当前 Windows 系统默认浏览器是 ${sysDef.name}（非 ${bLabel}），外部链接仍会用 ${sysDef.name} 打开；可点「打开验证」或切换右侧热切目标。`
+    : `原系统默认 ${bLabel} 数据已原子备份至 ${dc.originBackupPath || "兄弟目录"}，可点「打开验证」查看登录态或随时无损恢复。`;
+  if (byId("dcb-open-verify")) byId("dcb-open-verify").textContent = `打开 ${bLabel} 验证`;
+  if (byId("dcb-restore-writeback")) byId("dcb-restore-writeback").textContent = `写回并恢复原 ${bLabel}`;
+  if (byId("dcb-restore-plain")) byId("dcb-restore-plain").textContent = `恢复原 ${bLabel}`;
   banner.hidden = false;
 }
 
 async function activateDefaultChromeFor(account) {
   if (!account) return;
+  const browserKind = state.settings?.defaultBrowserTarget || "chrome";
+  const bLabel = currentDefaultBrowserLabel(browserKind);
   if (state.running.has(account.id)) {
-    message(`请先关闭 ${account.email} 的独立浏览器窗口后再设为默认 Chrome 数据。`, true);
+    message(`请先关闭 ${account.email} 的独立浏览器窗口后再设为默认 ${bLabel} 数据。`, true);
     return;
   }
   const hasPrev = Boolean(state.defaultChrome?.active && state.defaultChrome.activeAccountId !== account.id);
   const sysDef = state.defaultChrome?.systemDefaultBrowser;
-  const defWarn = sysDef && !sysDef.isChrome && sysDef.name
-    ? `\n⚠ 提示：你当前的 Windows 系统默认浏览器为「${sysDef.name}」（非 Chrome），此操作切换的是 Google Chrome 默认数据；切换后请点顶部「打开 Chrome 验证」或在 Windows 默认应用里将 Chrome 设为默认。`
+  const matchesSys = sysDef?.browserKind ? sysDef.browserKind === browserKind : Boolean(sysDef?.isChrome);
+  const defWarn = sysDef && !matchesSys && sysDef.name
+    ? `\n⚠ 提示：你当前的 Windows 系统默认浏览器为「${sysDef.name}」（非 ${bLabel}），切换后可点顶部「打开 ${bLabel} 验证」或在全局设置里将热切目标改为对应浏览器。`
     : "";
   const ok = await appConfirm(
-    `将 ${account.email} 的隔离登录态热切为系统默认 Chrome 数据吗？\n\n`
+    `将 ${account.email} 的隔离登录态热切为系统默认 ${bLabel} 数据吗？\n\n`
     + (hasPrev
-      ? `当前默认 Chrome 为 ${state.defaultChrome.activeEmail}；原系统备份绝对保留不动。\n`
-      : "首次切换会将原系统默认 Chrome 数据原子重命名备份，绝不覆盖丢失。\n")
-    + "若系统默认 Chrome 正在运行，将先安全关闭系统默认 Chrome（不影响其他隔离账号窗口）。"
+      ? `当前默认 ${bLabel} 为 ${state.defaultChrome.activeEmail}；原系统备份绝对保留不动。\n`
+      : `首次切换会将原系统默认 ${bLabel} 数据原子重命名备份，绝不覆盖丢失。\n`)
+    + `若系统默认 ${bLabel} 正在运行，将先安全关闭系统默认 ${bLabel}（不影响其他隔离账号窗口）。`
     + defWarn,
-    { title: "设为系统默认 Chrome 数据", confirmText: "立即切换" },
+    { title: `设为系统默认 ${bLabel} 数据`, confirmText: "立即切换" },
   );
   if (!ok) return;
   try {
-    message(`正在切换默认 Chrome 为 ${account.email}…`);
+    message(`正在切换默认 ${bLabel} 为 ${account.email}…`);
     const res = await invoke("default_chrome_activate", {
       accountId: account.id,
+      browserKind,
       writeBackPrevious: hasPrev,
       forceClose: true,
     });
     state.defaultChrome = res.status || state.defaultChrome;
     await loadWorkspace();
-    const afterDef = state.defaultChrome?.systemDefaultBrowser;
-    const extraHint = afterDef && !afterDef.isChrome && afterDef.name
-      ? `（注意：Windows 系统默认浏览器当前为 ${afterDef.name}，可点顶部「打开 Chrome 验证」）`
-      : "（可点顶部「打开 Chrome 验证」直达 Google 账号页）";
-    message(`✓ 默认 Chrome 已切换为 ${account.email}（同步 ${res.filesCopied || 0} 个登录态文件）${extraHint}`);
+    message(`✓ 默认 ${bLabel} 已切换为 ${account.email}（同步 ${res.filesCopied || 0} 个登录态文件）`);
   } catch (err) {
-    message("切换默认 Chrome 失败：" + String(err.message || err), true);
+    message(`切换默认 ${bLabel} 失败：` + String(err.message || err), true);
   }
 }
 
 async function restoreDefaultChrome(writeBackCurrent = false) {
   const dc = state.defaultChrome;
+  const browserKind = dc?.browserKind || state.settings?.defaultBrowserTarget || "chrome";
+  const bLabel = dc?.browserLabel || currentDefaultBrowserLabel(browserKind);
   if (!dc || !dc.active) {
-    message("当前未接管系统默认 Chrome。");
+    message(`当前未接管系统默认 ${bLabel}。`);
     return;
   }
   const ok = await appConfirm(
-    `确定${writeBackCurrent ? "将当前浏览改动写回 " + dc.activeEmail + " 并" : ""}恢复原始系统默认 Chrome 数据吗？\n\n`
-    + "若系统默认 Chrome 正在运行，将先自动关闭再原样移回原始 User Data 目录。",
-    { title: "恢复原默认 Chrome 数据", confirmText: writeBackCurrent ? "写回并恢复" : "立即恢复" },
+    `确定${writeBackCurrent ? "将当前浏览改动写回 " + dc.activeEmail + " 并" : ""}恢复原始系统默认 ${bLabel} 数据吗？\n\n`
+    + `若系统默认 ${bLabel} 正在运行，将先自动关闭再原样移回原始 User Data 目录。`,
+    { title: `恢复原默认 ${bLabel} 数据`, confirmText: writeBackCurrent ? "写回并恢复" : "立即恢复" },
   );
   if (!ok) return;
   try {
-    message("正在恢复原始系统默认 Chrome 数据…");
+    message(`正在恢复原始系统默认 ${bLabel} 数据…`);
     const res = await invoke("default_chrome_restore", {
+      browserKind,
       writeBackCurrent: Boolean(writeBackCurrent),
       forceClose: true,
     });
@@ -9885,4 +10004,1045 @@ byId("lf-banner-clear")?.addEventListener("click", () => {
   state.page = 1;
   render();
   message("已退出批量名单筛选。");
+});
+
+// ============================================================================
+// v0.13.0 — 全屏家庭组拼车工作台 · Flow / Colab 积分 · Wave B 多浏览器/平铺/故障转移
+// ============================================================================
+
+function isEngineReady(engine) {
+  const eng = String(engine || "chrome").trim().toLowerCase();
+  if (eng === "shardx") return Boolean(state.shardxRuntime?.available);
+  if (eng === "edge") return Boolean(state.installedBrowsers?.edge?.installed);
+  if (eng === "brave") return Boolean(state.installedBrowsers?.brave?.installed);
+  return Boolean(state.installedBrowsers?.chrome?.installed ?? state.chromeAvailable);
+}
+
+function engineLabel(engine) {
+  const eng = String(engine || "chrome").trim().toLowerCase();
+  if (eng === "shardx") return "ShardX 指纹内核 158";
+  if (eng === "edge") return "Microsoft Edge";
+  if (eng === "brave") return "Brave 浏览器";
+  return "独立 Chrome";
+}
+
+function currentDefaultBrowserLabel(kind = "") {
+  const k = String(kind || state.settings?.defaultBrowserTarget || state.defaultChrome?.browserKind || "chrome").toLowerCase();
+  if (k === "edge") return "Edge";
+  if (k === "brave") return "Brave";
+  return "Chrome";
+}
+
+// ---------- 1. 家庭组拼车与支付清理工作台（全屏 2-Pane，严格以 paymentProfileStatus + paymentCountry 为唯一依据）----------
+
+const fwState = {
+  motherTab: "banned_ultra", // banned_ultra | all_ultra | all
+  childTab: "direct",        // direct | needs_close | needs_probe | all | members
+  motherSearch: "",
+  motherCountry: "",
+  motherGroup: "",
+  childSearch: "",
+  childGroup: "",
+  selectedMotherId: "",
+  selectedChildIds: new Set(),
+  running: false,
+  logs: [],
+  progressPct: 0,
+  progressText: "就绪",
+};
+
+function fwNormalizePayCountry(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const map = {
+    "美国": "美国", "美國": "美国", "united states": "美国", "united states (us)": "美国", "usa": "美国", "us": "美国", "america": "美国",
+    "日本": "日本", "japan": "日本", "japan (jp)": "日本", "jp": "日本",
+    "新加坡": "新加坡", "singapore": "新加坡", "sg": "新加坡",
+    "英国": "英国", "英國": "英国", "united kingdom": "英国", "united kingdom (gb)": "英国", "uk": "英国", "gb": "英国",
+    "台湾": "台湾", "台灣": "台湾", "taiwan": "台湾", "tw": "台湾",
+    "香港": "香港", "hong kong": "香港", "hk": "香港",
+    "韩国": "韩国", "韓國": "韩国", "south korea": "韩国", "korea": "韩国", "kr": "韩国",
+    "德国": "德国", "germany": "德国", "de": "德国",
+    "法国": "法国", "france": "法国", "fr": "法国",
+    "加拿大": "加拿大", "canada": "加拿大", "ca": "加拿大",
+    "澳大利亚": "澳大利亚", "澳洲": "澳大利亚", "australia": "澳大利亚", "au": "澳大利亚",
+    "印度": "印度", "india": "印度", "in": "印度",
+    "土耳其": "土耳其", "turkey": "土耳其", "türkiye": "土耳其", "tr": "土耳其",
+    "巴西": "巴西", "brazil": "巴西", "br": "巴西",
+    "菲律宾": "菲律宾", "philippines": "菲律宾", "ph": "菲律宾",
+    "印度尼西亚": "印度尼西亚", "indonesia": "印度尼西亚", "id": "印度尼西亚",
+    "越南": "越南", "vietnam": "越南", "vn": "越南",
+    "马来西亚": "马来西亚", "malaysia": "马来西亚", "my": "马来西亚",
+    "泰国": "泰国", "thailand": "泰国", "th": "泰国",
+    "荷兰": "荷兰", "netherlands": "荷兰", "nl": "荷兰",
+  };
+  const key = s.toLowerCase().replace(/\s+/g, " ");
+  if (map[key]) return map[key];
+  const m = key.match(/\(([a-z]{2})\)\s*$/);
+  if (m && map[m[1]]) return map[m[1]];
+  return s;
+}
+
+function fwMotherSortScore(acc) {
+  let score = 0;
+  if (isTierUltra(acc) && acc.antigravityState === "restricted") score += 400;
+  else if (isTierUltra(acc)) score += 200;
+  if (Number.isInteger(acc.familyRemainingSlots) && acc.familyRemainingSlots > 0) score += 100 + acc.familyRemainingSlots * 10;
+  else if (acc.familyRemainingSlots === 0) score -= 120;
+  if (fwNormalizePayCountry(acc.paymentCountry)) score += 30;
+  if (acc.familySharingEnabled === "yes") score += 20;
+  return score;
+}
+
+function fwBuildWorkspaceClassification() {
+  const all = state.accounts || [];
+  const mothersBannedUltra = all.filter((a) => isTierUltra(a) && a.antigravityState === "restricted").sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
+  const mothersAllUltra = all.filter((a) => isTierUltra(a)).sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
+  const mothersAll = [...all].sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
+
+  const poolMothers = fwState.motherTab === "banned_ultra"
+    ? mothersBannedUltra
+    : fwState.motherTab === "all_ultra"
+      ? mothersAllUltra
+      : mothersAll;
+
+  const motherQ = fwState.motherSearch.trim().toLowerCase();
+  const filteredMothers = poolMothers.filter((a) => {
+    if (fwState.motherCountry) {
+      const pc = fwNormalizePayCountry(a.paymentCountry);
+      if (fwState.motherCountry === "__none__" && pc) return false;
+      if (fwState.motherCountry !== "__none__" && pc !== fwState.motherCountry) return false;
+    }
+    if (fwState.motherGroup) {
+      const g = String(a.accountGroup || "").trim();
+      if (fwState.motherGroup === "__ungrouped__" && g) return false;
+      if (fwState.motherGroup !== "__ungrouped__" && g !== fwState.motherGroup) return false;
+    }
+    if (motherQ) {
+      const hay = `${a.email} ${a.name || ""} ${a.accountGroup || ""} ${a.notes || ""}`.toLowerCase();
+      if (!hay.includes(motherQ)) return false;
+    }
+    return true;
+  });
+
+  // 自动默认选中首个母号，减少一次点击
+  if (!fwState.selectedMotherId || !all.some((a) => a.id === fwState.selectedMotherId)) {
+    fwState.selectedMotherId = filteredMothers[0]?.id || mothersBannedUltra[0]?.id || mothersAllUltra[0]?.id || "";
+  }
+  const mother = all.find((a) => a.id === fwState.selectedMotherId) || null;
+  const motherPayCountry = mother ? fwNormalizePayCountry(mother.paymentCountry) : "";
+
+  const direct = [];
+  const needsClose = [];
+  const needsProbe = [];
+  const allSelectable = [];
+  const members = [];
+
+  for (const a of all) {
+    if (mother && a.id === mother.id) continue;
+    if (mother && mother.familyGroupId && a.familyGroupId && a.familyGroupId === mother.familyGroupId) {
+      members.push(a);
+      continue;
+    }
+    allSelectable.push(a);
+    // 候选普号排除付费非成员号与已封禁号（全部自选页仍可手动点选）
+    if (isTierUltra(a) || isTierPro(a) || a.familyRole === "manager" || a.familyRole === "member") continue;
+    if (a.antigravityState === "restricted") continue;
+
+    const payStatus = a.paymentProfileStatus || "unknown";
+    const payCountry = fwNormalizePayCountry(a.paymentCountry);
+    if (payStatus === "no_profile") {
+      direct.push({ account: a, matchType: "universal" });
+    } else if (payStatus === "has_profile") {
+      if (motherPayCountry && payCountry && payCountry === motherPayCountry) {
+        direct.push({ account: a, matchType: "same_country" });
+      } else {
+        needsClose.push({ account: a, matchType: "needs_close" });
+      }
+    } else {
+      needsProbe.push({ account: a, matchType: "needs_probe" });
+    }
+  }
+
+  // 直接上车排序：无支付资料万能白卡优先，其次同支付国，其次反重力可用号优先
+  direct.sort((x, y) => {
+    if (x.matchType !== y.matchType) return x.matchType === "universal" ? -1 : 1;
+    const ax = x.account.antigravityState === "available" ? 1 : 0;
+    const ay = y.account.antigravityState === "available" ? 1 : 0;
+    if (ax !== ay) return ay - ax;
+    return x.account.email.localeCompare(y.account.email);
+  });
+
+  // 统计 KPI
+  const knownFreeSlots = mothersAllUltra.reduce((sum, a) => {
+    if (Number.isInteger(a.familyRemainingSlots) && a.familyRemainingSlots > 0) return sum + a.familyRemainingSlots;
+    return sum;
+  }, 0);
+  const allFamilyMembers = all.filter((a) => a.familyRole === "member");
+  const membersWithUltra = allFamilyMembers.filter((a) => isTierUltra(a)).length;
+  const pendingPayCount = all.filter((a) => !a.paymentProfileStatus || a.paymentProfileStatus === "unknown" || (a.paymentProfileStatus === "has_profile" && !fwNormalizePayCountry(a.paymentCountry))).length;
+
+  return {
+    mothersBannedUltra,
+    mothersAllUltra,
+    mothersAll,
+    filteredMothers,
+    mother,
+    motherPayCountry,
+    direct,
+    needsClose,
+    needsProbe,
+    allSelectable,
+    members,
+    kpi: {
+      revitalizableCount: mothersBannedUltra.length,
+      allUltraCount: mothersAllUltra.length,
+      knownFreeSlots,
+      directCount: direct.length,
+      universalCount: direct.filter((x) => x.matchType === "universal").length,
+      needsCloseCount: needsClose.length,
+      needsProbeCount: needsProbe.length,
+      membersCount: allFamilyMembers.length,
+      membersWithUltra,
+      pendingPayCount,
+    },
+  };
+}
+
+function fwAppendLog(text, level = "info") {
+  const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  fwState.logs.push({ ts, text, level });
+  if (fwState.logs.length > 200) fwState.logs.shift();
+  const panel = byId("fw-log-panel");
+  const list = byId("fw-log-list");
+  if (panel) panel.hidden = false;
+  if (list) {
+    const line = node("div", `[${ts}] ${text}`, `fw-log-line is-${level}`);
+    list.append(line);
+    list.scrollTop = list.scrollHeight;
+  }
+}
+
+function fwUpdateProgress(pct, text) {
+  fwState.progressPct = Math.max(0, Math.min(100, Number(pct) || 0));
+  if (text) fwState.progressText = text;
+  if (byId("fw-progress-bar")) byId("fw-progress-bar").style.width = fwState.progressPct + "%";
+  if (byId("fw-progress-text")) byId("fw-progress-text").textContent = fwState.progressText;
+}
+
+function fwEffectiveSlotCap(mother) {
+  if (!mother) return 5;
+  if (Number.isInteger(mother.familyRemainingSlots) && mother.familyRemainingSlots >= 0) {
+    return Math.min(5, mother.familyRemainingSlots);
+  }
+  return 5;
+}
+
+function fwParseExternalEmails() {
+  const raw = String(byId("fw-external-emails")?.value || "").trim();
+  if (!raw) return [];
+  return [...new Set(raw.split(/[\s,，;；]+/).map((s) => s.trim().toLowerCase()).filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)))];
+}
+
+function renderFamilyWorkbench() {
+  const view = byId("family-workbench-view");
+  if (!view || view.hidden) return;
+  const cls = fwBuildWorkspaceClassification();
+  const { mother, kpi } = cls;
+
+  // 1. 顶部 4 Bento KPI 卡
+  if (byId("fw-kpi-mothers")) byId("fw-kpi-mothers").textContent = String(kpi.revitalizableCount);
+  if (byId("fw-kpi-mothers-sub")) byId("fw-kpi-mothers-sub").textContent = `全部 Ultra ${kpi.allUltraCount} · 已知空位 ${kpi.knownFreeSlots}`;
+  if (byId("fw-kpi-ready-children")) byId("fw-kpi-ready-children").textContent = String(kpi.directCount + kpi.needsCloseCount);
+  if (byId("fw-kpi-ready-sub")) byId("fw-kpi-ready-sub").textContent = `无资料万能 ${kpi.universalCount} · 需关支付 ${kpi.needsCloseCount} · 待查 ${kpi.needsProbeCount}`;
+  if (byId("fw-kpi-members")) byId("fw-kpi-members").textContent = String(kpi.membersCount);
+  if (byId("fw-kpi-members-sub")) byId("fw-kpi-members-sub").textContent = `已继承 Ultra ${kpi.membersWithUltra} · 待刷新 ${Math.max(0, kpi.membersCount - kpi.membersWithUltra)}`;
+  if (byId("fw-kpi-pending-pay")) byId("fw-kpi-pending-pay").textContent = String(kpi.pendingPayCount);
+
+  // 2. 母号 Tab 计数 & 下拉选项
+  if (byId("fw-mtab-banned-cnt")) byId("fw-mtab-banned-cnt").textContent = String(cls.mothersBannedUltra.length);
+  if (byId("fw-mtab-ultra-cnt")) byId("fw-mtab-ultra-cnt").textContent = String(cls.mothersAllUltra.length);
+  if (byId("fw-mtab-all-cnt")) byId("fw-mtab-all-cnt").textContent = String(cls.mothersAll.length);
+  for (const btn of document.querySelectorAll("#fw-mother-tabs .fw-tab")) {
+    btn.classList.toggle("is-active", btn.dataset.fwMtab === fwState.motherTab);
+  }
+
+  // 支付国家下拉
+  const mcSel = byId("fw-mother-country");
+  if (mcSel) {
+    const cSet = new Set();
+    for (const a of state.accounts) {
+      const pc = fwNormalizePayCountry(a.paymentCountry);
+      if (pc) cSet.add(pc);
+    }
+    const opts = [node("option", "全部支付国")];
+    opts[0].value = "";
+    for (const code of [...cSet].sort()) {
+      const o = node("option", `支付: ${code}`);
+      o.value = code;
+      opts.push(o);
+    }
+    const noneOpt = node("option", "支付国待查");
+    noneOpt.value = "__none__";
+    opts.push(noneOpt);
+    mcSel.replaceChildren(...opts);
+    mcSel.value = fwState.motherCountry;
+  }
+
+  // 账号分组下拉（左母号 + 右子号）
+  const populateGroupSel = (sel, val) => {
+    if (!sel) return;
+    const opts = [node("option", "全部分组")];
+    opts[0].value = "";
+    for (const g of state.customGroups || []) {
+      const o = node("option", g);
+      o.value = g;
+      opts.push(o);
+    }
+    const ug = node("option", "未分组");
+    ug.value = "__ungrouped__";
+    opts.push(ug);
+    sel.replaceChildren(...opts);
+    sel.value = val;
+  };
+  populateGroupSel(byId("fw-mother-group"), fwState.motherGroup);
+  populateGroupSel(byId("fw-child-group"), fwState.childGroup);
+
+  // 3. 渲染左侧母号列表
+  const mList = byId("fw-mother-list");
+  if (mList) {
+    if (cls.filteredMothers.length === 0) {
+      const empty = node("div", "", "fw-empty");
+      empty.append(
+        node("strong", fwState.motherTab === "banned_ultra" ? "暂无反重力已封禁的 Ultra 母号" : "当前筛选条件下没有母号"),
+        node("p", "可切换到「全部 Ultra」或「全部账号」选择任意车头，也可先导入并探测 Ultra 订阅账号。"),
+      );
+      mList.replaceChildren(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const acc of cls.filteredMothers.slice(0, 200)) {
+        const isSel = mother && acc.id === mother.id;
+        const row = node("div", "", "fw-row" + (isSel ? " is-selected" : ""));
+        const left = node("div", "", "fw-row-left");
+        const main = node("div", "", "fw-row-main");
+        const emailLine = node("div", "", "fw-row-email-line");
+        emailLine.append(node("span", acc.email, "fw-row-email"));
+        main.append(emailLine);
+
+        const badges = node("div", "", "fw-row-badges");
+        if (isTierUltra(acc)) badges.append(node("span", "AI Ultra", "fw-pill is-violet"));
+        else if (isTierPro(acc)) badges.append(node("span", "AI Pro", "fw-pill is-info"));
+        if (acc.antigravityState === "restricted") badges.append(node("span", "反重力已封", "fw-pill is-err"));
+        const pc = fwNormalizePayCountry(acc.paymentCountry);
+        if (pc) badges.append(node("span", `支付国: ${pc}`, "fw-pill is-info"));
+        else if (acc.paymentProfileStatus === "no_profile") badges.append(node("span", "无支付资料", "fw-pill"));
+        else badges.append(node("span", "支付国待查", "fw-pill is-warn"));
+
+        if (Number.isInteger(acc.familyRemainingSlots) && acc.familyRemainingSlots >= 0) {
+          badges.append(node("span", acc.familyRemainingSlots > 0 ? `剩 ${acc.familyRemainingSlots} 空位` : "已满员", acc.familyRemainingSlots > 0 ? "fw-pill is-ok" : "fw-pill is-err"));
+        } else {
+          badges.append(node("span", "空位待查", "fw-pill"));
+        }
+        if (acc.familySharingEnabled === "yes") badges.append(node("span", "共享已开", "fw-pill is-ok"));
+        else if (acc.familySharingEnabled === "no") badges.append(node("span", "共享未开", "fw-pill is-warn"));
+        if (acc.accountGroup) badges.append(node("span", acc.accountGroup, "fw-pill"));
+
+        main.append(badges);
+        left.append(main);
+        row.append(left);
+        row.addEventListener("click", () => {
+          if (fwState.selectedMotherId !== acc.id) {
+            fwState.selectedMotherId = acc.id;
+            fwState.selectedChildIds.clear();
+            renderFamilyWorkbench();
+          }
+        });
+        frag.append(row);
+      }
+      mList.replaceChildren(frag);
+    }
+  }
+
+  // 母号底栏按钮
+  if (byId("fw-setup-mother-btn")) byId("fw-setup-mother-btn").disabled = !mother || fwState.running;
+  if (byId("fw-probe-mother-btn")) byId("fw-probe-mother-btn").disabled = !mother || fwState.running;
+  if (byId("fw-open-mother-btn")) byId("fw-open-mother-btn").disabled = !mother;
+
+  // 4. 右侧子号区标题与 Tab 计数
+  if (byId("fw-ctab-direct-cnt")) byId("fw-ctab-direct-cnt").textContent = String(cls.direct.length);
+  if (byId("fw-ctab-close-cnt")) byId("fw-ctab-close-cnt").textContent = String(cls.needsClose.length);
+  if (byId("fw-ctab-probe-cnt")) byId("fw-ctab-probe-cnt").textContent = String(cls.needsProbe.length);
+  if (byId("fw-ctab-all-cnt")) byId("fw-ctab-all-cnt").textContent = String(cls.allSelectable.length);
+  const pendingInviteList = Array.isArray(mother?.familyPendingInvites) ? mother.familyPendingInvites : [];
+  if (byId("fw-ctab-mem-cnt")) byId("fw-ctab-mem-cnt").textContent = String(cls.members.length + pendingInviteList.length);
+  for (const btn of document.querySelectorAll("#fw-child-tabs .fw-tab")) {
+    btn.classList.toggle("is-active", btn.dataset.fwCtab === fwState.childTab);
+  }
+
+  const cap = fwEffectiveSlotCap(mother);
+  const extCount = fwParseExternalEmails().length;
+  const totalSelected = fwState.selectedChildIds.size + extCount;
+  if (byId("fw-slot-badge")) {
+    byId("fw-slot-badge").textContent = `已选 ${totalSelected} / ${cap} 位`;
+  }
+  if (byId("fw-right-title")) {
+    byId("fw-right-title").textContent = mother
+      ? `车头：${mother.email}`
+      : "选择子号 · 支付清理与全自动闭环";
+  }
+  if (byId("fw-right-sub")) {
+    byId("fw-right-sub").textContent = mother
+      ? `母号支付国：${cls.motherPayCountry || "待查"} · 无支付资料万能白卡可直接上车，已有异国支付资料的子号支持一键自动关闭`
+      : "请先在左侧选择一个 Ultra 母号作为车头";
+  }
+
+  // 5. 渲染右侧子号列表
+  const cList = byId("fw-child-list");
+  if (cList) {
+    if (!mother) {
+      const empty = node("div", "", "fw-empty");
+      empty.append(
+        node("strong", "请先选择左侧母号"),
+        node("p", "选定母号后，右侧将按 Google 支付资料状态自动区分为「可直接上车（无支付资料万能白卡 / 同支付国）」、「需关支付资料」与「待查支付资料」。"),
+      );
+      cList.replaceChildren(empty);
+    } else if (fwState.childTab === "members") {
+      if (cls.members.length === 0 && pendingInviteList.length === 0) {
+        const empty = node("div", "", "fw-empty");
+        empty.append(
+          node("strong", "该母号暂无已知家庭成员或待确认邀请"),
+          node("p", "可点左侧「查支付与家庭态」从 Google 实时同步家庭成员，或在「可直接上车」勾选子号拉人。"),
+        );
+        cList.replaceChildren(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const mem of cls.members) {
+          const row = node("div", "", "fw-row");
+          const left = node("div", "", "fw-row-left");
+          const main = node("div", "", "fw-row-main");
+          main.append(node("span", mem.email, "fw-row-email"));
+          const badges = node("div", "", "fw-row-badges");
+          badges.append(node("span", "已入组", "fw-pill is-ok"));
+          badges.append(node("span", isTierUltra(mem) ? "已继承 AI Ultra" : (mem.subscription || "普通账号 · 待刷新"), isTierUltra(mem) ? "fw-pill is-violet" : "fw-pill is-warn"));
+          if (mem.accountGroup) badges.append(node("span", mem.accountGroup, "fw-pill"));
+          main.append(badges);
+          left.append(main);
+          const acts = node("div", "", "fw-row-actions");
+          const refBtn = button("重刷套餐", "mini-btn", async (e) => {
+            e.stopPropagation();
+            refBtn.disabled = true;
+            try {
+              const r = await invoke("rt_check", { accountId: mem.id, livePing: false });
+              await loadWorkspace();
+              fwAppendLog(`${mem.email} 套餐刷新完成 → ${r?.tierLabel || r?.checkStatus || "已检测"}`, "ok");
+            } catch (err) {
+              fwAppendLog(`${mem.email} 套餐刷新失败：${String(err.message || err)}`, "err");
+            } finally {
+              refBtn.disabled = false;
+            }
+          });
+          acts.append(refBtn);
+          row.append(left, acts);
+          frag.append(row);
+        }
+        for (const pendEmail of pendingInviteList) {
+          const row = node("div", "", "fw-row");
+          const main = node("div", "", "fw-row-main");
+          main.append(node("span", pendEmail, "fw-row-email"));
+          const badges = node("div", "", "fw-row-badges");
+          badges.append(node("span", "邀请待接受", "fw-pill is-warn"));
+          main.append(badges);
+          row.append(main);
+          frag.append(row);
+        }
+        cList.replaceChildren(frag);
+      }
+    } else {
+      let pool = [];
+      if (fwState.childTab === "direct") pool = cls.direct;
+      else if (fwState.childTab === "needs_close") pool = cls.needsClose;
+      else if (fwState.childTab === "needs_probe") pool = cls.needsProbe;
+      else pool = cls.allSelectable.map((a) => ({ account: a, matchType: a.paymentProfileStatus === "no_profile" ? "universal" : (a.paymentProfileStatus === "has_profile" ? "needs_close" : "needs_probe") }));
+
+      const cq = fwState.childSearch.trim().toLowerCase();
+      const filtered = pool.filter(({ account: a }) => {
+        if (fwState.childGroup) {
+          const g = String(a.accountGroup || "").trim();
+          if (fwState.childGroup === "__ungrouped__" && g) return false;
+          if (fwState.childGroup !== "__ungrouped__" && g !== fwState.childGroup) return false;
+        }
+        if (cq) {
+          const hay = `${a.email} ${a.name || ""} ${a.accountGroup || ""} ${a.notes || ""}`.toLowerCase();
+          if (!hay.includes(cq)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        const empty = node("div", "", "fw-empty");
+        empty.append(
+          node("strong", "当前分类下暂无符合条件的子号"),
+          node("p", fwState.childTab === "direct"
+            ? "若普通子号尚未查支付资料，请点「待查支付资料」→「批查本页支付」，或切到「需关支付资料」自动关闭支付资料转万能白卡。"
+            : "可切换其他子号分类标签，或调整上方搜索与分组筛选。"),
+        );
+        cList.replaceChildren(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const { account: acc, matchType } of filtered.slice(0, 200)) {
+          const checked = fwState.selectedChildIds.has(acc.id);
+          const row = node("div", "", "fw-row" + (checked ? " is-selected" : ""));
+          const left = node("div", "", "fw-row-left");
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = checked;
+          const togglePick = () => {
+            if (fwState.selectedChildIds.has(acc.id)) {
+              fwState.selectedChildIds.delete(acc.id);
+            } else {
+              fwState.selectedChildIds.add(acc.id);
+            }
+            renderFamilyWorkbench();
+          };
+          cb.addEventListener("click", (e) => e.stopPropagation());
+          cb.addEventListener("change", togglePick);
+
+          const main = node("div", "", "fw-row-main");
+          main.append(node("span", acc.email, "fw-row-email"));
+          const badges = node("div", "", "fw-row-badges");
+          if (matchType === "universal") {
+            badges.append(node("span", "无支付资料 · 万能直进", "fw-pill is-ok"));
+          } else if (matchType === "same_country") {
+            badges.append(node("span", `同支付国 (${fwNormalizePayCountry(acc.paymentCountry)}) · 直进`, "fw-pill is-ok"));
+          } else if (acc.paymentProfileStatus === "has_profile") {
+            const pc = fwNormalizePayCountry(acc.paymentCountry);
+            badges.append(node("span", `需关支付资料${pc ? ` (${pc})` : ""}`, "fw-pill is-warn"));
+          } else {
+            badges.append(node("span", "支付资料待查", "fw-pill"));
+          }
+          if (acc.antigravityState === "available") badges.append(node("span", "反重力可用", "fw-pill is-info"));
+          else if (acc.antigravityState === "needs_verification") badges.append(node("span", "待验证", "fw-pill"));
+          if (acc.accountGroup) badges.append(node("span", acc.accountGroup, "fw-pill"));
+          main.append(badges);
+          left.append(cb, main);
+
+          const acts = node("div", "", "fw-row-actions");
+          if (acc.paymentProfileStatus === "has_profile" && !isTierUltra(acc) && !isTierPro(acc)) {
+            const closePayBtn = button("关支付资料", "mini-btn", async (e) => {
+              e.stopPropagation();
+              if (fwState.running) return;
+              await fwRunClosePayments([acc.id]);
+            });
+            closePayBtn.disabled = fwState.running;
+            closePayBtn.title = "立即后台过重验并关闭该子号的 Google 支付资料，转为无支付资料万能白卡";
+            acts.append(closePayBtn);
+          }
+          row.append(left, acts);
+          row.addEventListener("click", togglePick);
+          frag.append(row);
+        }
+        cList.replaceChildren(frag);
+      }
+    }
+  }
+
+  // 按钮可用态
+  if (byId("fw-autofill-slots-btn")) byId("fw-autofill-slots-btn").disabled = !mother || fwState.running || cap === 0;
+  if (byId("fw-close-selected-pay-btn")) byId("fw-close-selected-pay-btn").disabled = fwState.running || fwState.selectedChildIds.size === 0;
+  if (byId("fw-run-loop-btn")) byId("fw-run-loop-btn").disabled = !mother || fwState.running || totalSelected === 0;
+  if (byId("fw-stop-btn")) byId("fw-stop-btn").hidden = !fwState.running;
+  if (byId("fw-probe-tab-btn")) byId("fw-probe-tab-btn").disabled = fwState.running;
+}
+
+async function fwRunClosePayments(accountIds) {
+  if (!accountIds || accountIds.length === 0 || fwState.running) return;
+  fwState.running = true;
+  renderFamilyWorkbench();
+  fwUpdateProgress(5, `准备关闭 ${accountIds.length} 个子号支付资料…`);
+  fwAppendLog(`开始关闭 ${accountIds.length} 个子号支付资料（母号及付费号受硬保护跳过）`, "stage");
+  try {
+    await invoke("carpool_close_child_payments", {
+      accountIds,
+      motherId: fwState.selectedMotherId,
+      concurrency: Number(byId("fw-concurrency")?.value || 2),
+      autoLogin: true,
+    });
+    await loadWorkspace();
+  } catch (err) {
+    fwAppendLog("关闭支付资料异常：" + String(err.message || err), "err");
+    message("关闭子号支付资料失败：" + String(err.message || err), true);
+  } finally {
+    fwState.running = false;
+    renderFamilyWorkbench();
+  }
+}
+
+async function fwRunProbePayments(accountIds) {
+  if (!accountIds || accountIds.length === 0 || fwState.running) return;
+  fwState.running = true;
+  renderFamilyWorkbench();
+  fwUpdateProgress(5, `准备探测 ${accountIds.length} 个账号支付资料与家庭态…`);
+  fwAppendLog(`开始批量探测 ${accountIds.length} 个账号支付资料与家庭态…`, "stage");
+  try {
+    await invoke("carpool_probe_payments", {
+      accountIds,
+      concurrency: Number(byId("fw-concurrency")?.value || 2),
+      autoLogin: true,
+    });
+    await loadWorkspace();
+  } catch (err) {
+    fwAppendLog("批量探测失败：" + String(err.message || err), "err");
+    message("批量探测支付资料失败：" + String(err.message || err), true);
+  } finally {
+    fwState.running = false;
+    renderFamilyWorkbench();
+  }
+}
+
+// 绑定家庭组工作台交互事件
+document.querySelectorAll("#fw-mother-tabs .fw-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    fwState.motherTab = btn.dataset.fwMtab || "banned_ultra";
+    fwState.selectedMotherId = "";
+    fwState.selectedChildIds.clear();
+    renderFamilyWorkbench();
+  });
+});
+document.querySelectorAll("#fw-child-tabs .fw-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    fwState.childTab = btn.dataset.fwCtab || "direct";
+    renderFamilyWorkbench();
+  });
+});
+byId("fw-mother-search")?.addEventListener("input", (e) => { fwState.motherSearch = e.target.value || ""; renderFamilyWorkbench(); });
+byId("fw-mother-country")?.addEventListener("change", (e) => { fwState.motherCountry = e.target.value || ""; renderFamilyWorkbench(); });
+byId("fw-mother-group")?.addEventListener("change", (e) => { fwState.motherGroup = e.target.value || ""; renderFamilyWorkbench(); });
+byId("fw-child-search")?.addEventListener("input", (e) => { fwState.childSearch = e.target.value || ""; renderFamilyWorkbench(); });
+byId("fw-child-group")?.addEventListener("change", (e) => { fwState.childGroup = e.target.value || ""; renderFamilyWorkbench(); });
+byId("fw-external-emails")?.addEventListener("input", () => renderFamilyWorkbench());
+byId("fw-log-clear-btn")?.addEventListener("click", () => {
+  fwState.logs = [];
+  if (byId("fw-log-list")) byId("fw-log-list").replaceChildren();
+});
+byId("fw-log-hide-btn")?.addEventListener("click", () => {
+  if (byId("fw-log-panel")) byId("fw-log-panel").hidden = true;
+});
+
+byId("fw-probe-all-pay-card")?.addEventListener("click", async () => {
+  const targets = state.accounts
+    .filter((a) => !a.paymentProfileStatus || a.paymentProfileStatus === "unknown" || (a.paymentProfileStatus === "has_profile" && !fwNormalizePayCountry(a.paymentCountry)))
+    .slice(0, 30)
+    .map((a) => a.id);
+  if (targets.length === 0) {
+    message("所有账号均已记录支付资料与国家信息。");
+    return;
+  }
+  await fwRunProbePayments(targets);
+});
+
+byId("fw-probe-mother-btn")?.addEventListener("click", async () => {
+  if (!fwState.selectedMotherId) return;
+  await fwRunProbePayments([fwState.selectedMotherId]);
+});
+
+byId("fw-setup-mother-btn")?.addEventListener("click", async () => {
+  if (!fwState.selectedMotherId || fwState.running) return;
+  fwState.running = true;
+  renderFamilyWorkbench();
+  fwUpdateProgress(15, "母号正在建家并开启家庭共享…");
+  try {
+    await invoke("carpool_setup_mother", { motherId: fwState.selectedMotherId, autoLogin: true });
+    await loadWorkspace();
+  } catch (err) {
+    fwAppendLog("母号建家失败：" + String(err.message || err), "err");
+    message("母号建家失败：" + String(err.message || err), true);
+  } finally {
+    fwState.running = false;
+    renderFamilyWorkbench();
+  }
+});
+
+byId("fw-open-mother-btn")?.addEventListener("click", () => {
+  const mother = state.accounts.find((a) => a.id === fwState.selectedMotherId);
+  if (mother) openAccount(mother);
+});
+
+byId("fw-probe-tab-btn")?.addEventListener("click", async () => {
+  const cls = fwBuildWorkspaceClassification();
+  const candidates = (fwState.childTab === "needs_probe" ? cls.needsProbe : [...cls.needsProbe, ...cls.needsClose])
+    .slice(0, 20)
+    .map((x) => x.account.id);
+  if (candidates.length === 0) {
+    message("当前无需探测支付资料的子号。");
+    return;
+  }
+  await fwRunProbePayments(candidates);
+});
+
+byId("fw-autofill-slots-btn")?.addEventListener("click", () => {
+  const cls = fwBuildWorkspaceClassification();
+  const cap = fwEffectiveSlotCap(cls.mother);
+  const autoClose = byId("fw-opt-close-pay")?.checked !== false;
+  const extCount = fwParseExternalEmails().length;
+  const need = Math.max(0, cap - extCount);
+  const ordered = [
+    ...cls.direct.map((x) => x.account.id),
+    ...(autoClose ? cls.needsClose.map((x) => x.account.id) : []),
+    ...(autoClose ? cls.needsProbe.map((x) => x.account.id) : []),
+  ];
+  fwState.selectedChildIds = new Set(ordered.slice(0, need));
+  renderFamilyWorkbench();
+  message(`已按「无支付资料万能白卡优先」自动选中 ${fwState.selectedChildIds.size} 个子号。`);
+});
+
+byId("fw-close-selected-pay-btn")?.addEventListener("click", async () => {
+  const ids = [...fwState.selectedChildIds];
+  if (ids.length === 0) return;
+  await fwRunClosePayments(ids);
+});
+
+byId("fw-run-loop-btn")?.addEventListener("click", async () => {
+  if (!fwState.selectedMotherId || fwState.running) return;
+  const childIds = [...fwState.selectedChildIds];
+  const externalEmails = fwParseExternalEmails();
+  if (childIds.length === 0 && externalEmails.length === 0) {
+    message("请先勾选子号或填写外部 Gmail 邮箱。", true);
+    return;
+  }
+  fwState.running = true;
+  renderFamilyWorkbench();
+  fwUpdateProgress(8, "正在启动家庭组全自动闭环…");
+  try {
+    const res = await invoke("carpool_run_loop", {
+      motherId: fwState.selectedMotherId,
+      childIds,
+      externalEmails,
+      autoCloseChildPayments: byId("fw-opt-close-pay")?.checked !== false,
+      autoSetupMother: byId("fw-opt-setup-mother")?.checked !== false,
+      autoAcceptChildren: byId("fw-opt-accept")?.checked !== false,
+      autoRefreshTier: byId("fw-opt-refresh")?.checked !== false,
+      autoLogin: true,
+      concurrency: Number(byId("fw-concurrency")?.value || 2),
+      targetGroup: String(byId("fw-target-group")?.value || "").trim(),
+    });
+    if (res?.ok) {
+      fwState.selectedChildIds.clear();
+      if (byId("fw-external-emails")) byId("fw-external-emails").value = "";
+    }
+    await loadWorkspace();
+  } catch (err) {
+    fwAppendLog("全自动闭环异常：" + String(err.message || err), "err");
+    message("全自动闭环执行失败：" + String(err.message || err), true);
+  } finally {
+    fwState.running = false;
+    renderFamilyWorkbench();
+  }
+});
+
+byId("fw-stop-btn")?.addEventListener("click", async () => {
+  try {
+    await invoke("carpool_stop");
+    fwAppendLog("已请求停止任务，等待当前账号安全收尾…", "warn");
+  } catch { /* ignore */ }
+});
+
+if (window.accountWorkspace.onCarpoolEvent) {
+  window.accountWorkspace.onCarpoolEvent((ev) => {
+    if (!ev) return;
+    if (ev.type === "start") {
+      fwUpdateProgress(5, ev.message || "任务启动…");
+      fwAppendLog(ev.message || "任务启动", "stage");
+    } else if (ev.type === "stage") {
+      const pct = ev.stage === 1 ? 20 : ev.stage === 2 ? 48 : ev.stage === 3 ? 75 : 90;
+      fwUpdateProgress(pct, ev.message || "");
+      fwAppendLog(ev.message || "", "stage");
+    } else if (ev.type === "progress") {
+      const pct = ev.total > 0 ? Math.round((ev.done / ev.total) * 100) : 50;
+      fwUpdateProgress(pct, `${ev.done}/${ev.total} · ${ev.message || ""}`);
+      fwAppendLog(ev.message || "", ev.level || "info");
+    } else if (ev.type === "log") {
+      fwAppendLog(ev.message || "", ev.level || "info");
+    } else if (ev.type === "done") {
+      fwUpdateProgress(100, ev.message || "任务结束");
+      fwAppendLog(ev.message || "任务结束", ev.cancelled ? "warn" : "ok");
+    }
+  });
+}
+
+// ---------- 2. Google Flow & Colab 积分单号 / 批量探测 ----------
+
+async function probeCreditsForAccount(account) {
+  if (!account || state.probingCredits.has(account.id)) return;
+  state.probingCredits.add(account.id);
+  renderInspector();
+  try {
+    message(`正在探测 ${account.email} 的 Flow 积分与 Colab 算力…`);
+    const res = await invoke("credits_probe_account", {
+      accountId: account.id,
+      includeFlow: true,
+      includeColab: true,
+      autoLogin: true,
+    });
+    await loadWorkspace();
+    const parts = [];
+    if (res?.flow?.ok) parts.push(`Flow ${res.flow.remaining}${res.flow.total > 0 ? "/" + res.flow.total : ""}`);
+    if (res?.colab?.ok) parts.push(`Colab ${res.colab.ccu} CCU (${res.colab.tier || "Free"})`);
+    message(parts.length ? `✓ ${account.email}：${parts.join(" · ")}` : `${account.email} 探测完成（未读到积分，请确认已登录）`, parts.length === 0);
+  } catch (err) {
+    message(`测积分失败：${String(err.message || err)}`, true);
+  } finally {
+    state.probingCredits.delete(account.id);
+    if (state.inspectedAccountId === account.id) renderInspector();
+  }
+}
+
+const batchCreditsDialog = byId("batch-credits-dialog");
+let batchCreditsRunning = false;
+
+function resolveBatchCreditsScopeIds() {
+  const scope = byId("bc-scope")?.value || "unchecked";
+  if (scope === "selected") return [...state.selected];
+  const filtered = filteredAccounts();
+  if (scope === "unchecked") {
+    return filtered.filter((a) => !(hasCreditValue(a.flowCredits) || hasCreditValue(a.colabCcu))).map((a) => a.id);
+  }
+  if (scope === "filtered") return filtered.map((a) => a.id);
+  return state.accounts.map((a) => a.id);
+}
+
+function updateBatchCreditsSummary() {
+  const ids = resolveBatchCreditsScopeIds();
+  const el = byId("bc-scope-summary");
+  if (el) el.textContent = `本次将探测 ${ids.length} 个账号（单浏览器会话同测 Flow 与 Colab，未登录可自动后台登录）。`;
+  if (byId("bc-start-btn")) byId("bc-start-btn").disabled = batchCreditsRunning || ids.length === 0;
+}
+
+function openBatchCreditsDialog(defaultScope = "") {
+  if (!batchCreditsDialog) return;
+  closeAllDropdowns();
+  const scopeSel = byId("bc-scope");
+  if (scopeSel) {
+    scopeSel.value = defaultScope || (state.selected.size > 0 ? "selected" : "unchecked");
+  }
+  if (byId("bc-feedback")) byId("bc-feedback").textContent = "";
+  if (byId("bc-progress-wrap")) byId("bc-progress-wrap").hidden = !batchCreditsRunning;
+  if (byId("bc-log") && !batchCreditsRunning) {
+    byId("bc-log").hidden = true;
+    byId("bc-log").replaceChildren();
+  }
+  updateBatchCreditsSummary();
+  if (!batchCreditsDialog.open) batchCreditsDialog.showModal();
+}
+
+byId("batch-credits-button")?.addEventListener("click", () => openBatchCreditsDialog());
+byId("sel-batch-credits")?.addEventListener("click", () => openBatchCreditsDialog("selected"));
+byId("bc-scope")?.addEventListener("change", updateBatchCreditsSummary);
+byId("bc-close")?.addEventListener("click", () => batchCreditsDialog?.close());
+byId("bc-cancel-btn")?.addEventListener("click", () => batchCreditsDialog?.close());
+byId("bc-stop-btn")?.addEventListener("click", async () => {
+  try { await invoke("credits_probe_stop"); } catch { /* ignore */ }
+});
+
+byId("batch-credits-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (batchCreditsRunning) return;
+  const ids = resolveBatchCreditsScopeIds();
+  if (ids.length === 0) return;
+  const includeFlow = byId("bc-inc-flow")?.checked !== false;
+  const includeColab = byId("bc-inc-colab")?.checked !== false;
+  if (!includeFlow && !includeColab) {
+    if (byId("bc-feedback")) byId("bc-feedback").textContent = "请至少勾选 Flow 或 Colab 其中一项。";
+    return;
+  }
+  batchCreditsRunning = true;
+  if (byId("bc-start-btn")) byId("bc-start-btn").disabled = true;
+  if (byId("bc-stop-btn")) byId("bc-stop-btn").hidden = false;
+  if (byId("bc-progress-wrap")) byId("bc-progress-wrap").hidden = false;
+  if (byId("bc-log")) { byId("bc-log").hidden = false; byId("bc-log").replaceChildren(); }
+  try {
+    const res = await invoke("credits_probe_batch", {
+      accountIds: ids,
+      includeFlow,
+      includeColab,
+      autoLogin: byId("bc-auto-login")?.checked !== false,
+      concurrency: Number(byId("bc-concurrency")?.value || 2),
+    });
+    await loadWorkspace();
+    if (byId("bc-feedback")) byId("bc-feedback").textContent = `探测完成：成功 ${res.okCount}，失败 ${res.failCount}`;
+  } catch (err) {
+    if (byId("bc-feedback")) byId("bc-feedback").textContent = "探测失败：" + String(err.message || err);
+  } finally {
+    batchCreditsRunning = false;
+    if (byId("bc-stop-btn")) byId("bc-stop-btn").hidden = true;
+    updateBatchCreditsSummary();
+  }
+});
+
+if (window.accountWorkspace.onCreditsEvent) {
+  window.accountWorkspace.onCreditsEvent((ev) => {
+    if (!ev) return;
+    if (byId("bc-progress-wrap")) byId("bc-progress-wrap").hidden = false;
+    const pct = ev.total > 0 ? Math.round(((ev.done || 0) / ev.total) * 100) : 0;
+    if (byId("bc-progress-bar")) byId("bc-progress-bar").style.width = pct + "%";
+    if (byId("bc-progress-text")) byId("bc-progress-text").textContent = `${ev.done || 0}/${ev.total || 0} · ${ev.message || ""}`;
+    const log = byId("bc-log");
+    if (log && ev.message) {
+      log.hidden = false;
+      const line = node("div", ev.message, "ao-log-line" + (ev.ok === false ? " is-err" : (ev.ok ? " is-ok" : "")));
+      log.append(line);
+      log.scrollTop = log.scrollHeight;
+    }
+  });
+}
+
+byId("credits-filter")?.addEventListener("change", (e) => {
+  state.creditsFilter = e.target.value || "";
+  state.page = 1;
+  render();
+});
+
+byId("toggle-credits-badges")?.addEventListener("change", async (e) => {
+  state.showCreditsBadges = Boolean(e.target.checked);
+  render();
+  try { await invoke("settings_save", { showCreditsBadges: state.showCreditsBadges }); } catch { /* ignore */ }
+});
+
+// ---------- 3. Wave B：隔离窗口平铺、默认浏览器目标切换、代理一键故障转移 ----------
+
+async function tileBrowserWindows(action = "tile") {
+  closeAllDropdowns();
+  try {
+    const res = await invoke("windows_tile", { action, gap: 6 });
+    if (!res?.ok) {
+      message(res?.error || "窗口平铺操作失败。", true);
+      return;
+    }
+    if (!res.count) {
+      message("当前没有运行中的工作台独立浏览器窗口。");
+      return;
+    }
+    const label = action === "front" ? "已全部置前" : action === "minimize" ? "已全部最小化" : "已完成智能网格平铺";
+    message(`✓ ${label}（共 ${res.count} 个独立窗口）。`);
+  } catch (err) {
+    message("窗口操作失败：" + String(err.message || err), true);
+  }
+}
+
+byId("kpi-tile-windows-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  tileBrowserWindows("tile");
+});
+byId("view-tile-windows-btn")?.addEventListener("click", () => tileBrowserWindows("tile"));
+byId("view-front-windows-btn")?.addEventListener("click", () => tileBrowserWindows("front"));
+byId("view-min-windows-btn")?.addEventListener("click", () => tileBrowserWindows("minimize"));
+
+byId("dcb-target-browser")?.addEventListener("change", async (e) => {
+  const nextKind = String(e.target.value || "chrome");
+  try {
+    await invoke("settings_save", { defaultBrowserTarget: nextKind });
+    state.defaultChrome = await invoke("default_chrome_status", { browserKind: nextKind });
+    if (state.settings) state.settings.defaultBrowserTarget = nextKind;
+    renderDefaultChromeBanner();
+    message(`已将默认浏览器热切目标切换为 ${currentDefaultBrowserLabel(nextKind)}。`);
+  } catch (err) {
+    message("切换目标浏览器失败：" + String(err.message || err), true);
+  }
+});
+
+// 代理一键故障转移弹窗
+const proxyFailoverDialog = byId("proxy-failover-dialog");
+let lastFailoverPlan = null;
+
+function openProxyFailoverDialog() {
+  if (!proxyFailoverDialog) return;
+  closeAllDropdowns();
+  lastFailoverPlan = null;
+  if (byId("pf-feedback")) byId("pf-feedback").textContent = "";
+  if (byId("pf-summary-text")) byId("pf-summary-text").textContent = "点击「扫描」实时测试已绑定代理并生成替换预案";
+  if (byId("pf-preview-wrap")) byId("pf-preview-wrap").hidden = true;
+  if (byId("pf-preview-tbody")) byId("pf-preview-tbody").replaceChildren();
+  if (byId("pf-apply-btn")) {
+    byId("pf-apply-btn").disabled = true;
+    byId("pf-apply-btn").textContent = "确认一键转移 (0)";
+  }
+  if (!proxyFailoverDialog.open) proxyFailoverDialog.showModal();
+}
+
+byId("batch-failover-proxy-btn")?.addEventListener("click", openProxyFailoverDialog);
+byId("pool-failover-open")?.addEventListener("click", () => {
+  if (proxyPoolDialog?.open) proxyPoolDialog.close();
+  openProxyFailoverDialog();
+});
+byId("pf-close")?.addEventListener("click", () => proxyFailoverDialog?.close());
+byId("pf-cancel-btn")?.addEventListener("click", () => proxyFailoverDialog?.close());
+
+byId("pf-scan-btn")?.addEventListener("click", async () => {
+  const btn = byId("pf-scan-btn");
+  const fb = byId("pf-feedback");
+  if (btn) { btn.disabled = true; btn.textContent = "正在检测代理并规划…"; }
+  if (fb) fb.textContent = "";
+  try {
+    const plan = await invoke("proxy_failover_preview", {
+      testLive: byId("pf-test-live")?.checked !== false,
+      includeDead: true,
+      includeAgyConflict: Boolean(byId("pf-inc-agy")?.checked),
+      preferSameRegion: byId("pf-same-region")?.checked !== false,
+      avoidAgyUsed: byId("pf-avoid-agy")?.checked !== false,
+    });
+    lastFailoverPlan = plan;
+    if (byId("pf-summary-text")) {
+      byId("pf-summary-text").textContent = `共检测 ${plan.totalBound} 个已绑代理账号：命中异常 ${plan.affectedCount} 个，可无感替换 ${plan.replaceableCount} 个${plan.unreplaceableCount > 0 ? `，无可用候选 ${plan.unreplaceableCount} 个` : ""}。`;
+    }
+    const tbody = byId("pf-preview-tbody");
+    if (tbody) {
+      tbody.replaceChildren();
+      if (plan.items.length === 0) {
+        const tr = document.createElement("tr");
+        const td = node("td", "✓ 所有已绑定代理均健康可用，无需故障转移。");
+        td.colSpan = 4;
+        tr.append(td);
+        tbody.append(tr);
+      } else {
+        for (const it of plan.items) {
+          const tr = document.createElement("tr");
+          tr.append(
+            node("td", it.email),
+            node("td", it.oldProxyLabel || it.oldHost || "—"),
+            node("td", it.reason || "异常"),
+            node("td", it.newProxyId ? `${it.newProxyLabel} (${it.newHost || it.newExitRegion || ""})${it.regionMatched ? " · 同国" : ""}` : "暂无可用健康节点"),
+          );
+          tbody.append(tr);
+        }
+      }
+    }
+    if (byId("pf-preview-wrap")) byId("pf-preview-wrap").hidden = false;
+    if (byId("pf-apply-btn")) {
+      byId("pf-apply-btn").disabled = plan.replaceableCount === 0;
+      byId("pf-apply-btn").textContent = `确认一键转移 (${plan.replaceableCount})`;
+    }
+  } catch (err) {
+    if (fb) fb.textContent = "扫描失败：" + String(err.message || err);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "扫描并生成故障转移预案"; }
+  }
+});
+
+byId("proxy-failover-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!lastFailoverPlan) return;
+  const replacements = (lastFailoverPlan.items || [])
+    .filter((i) => i.newProxyId)
+    .map((i) => ({ accountId: i.accountId, newProxyId: i.newProxyId }));
+  if (replacements.length === 0) return;
+  const applyBtn = byId("pf-apply-btn");
+  if (applyBtn) applyBtn.disabled = true;
+  try {
+    const res = await invoke("proxy_failover_apply", { replacements });
+    await loadWorkspace();
+    proxyFailoverDialog?.close();
+    message(`✓ 代理故障转移完成：已无缝切换 ${res.appliedCount} 个账号至健康节点。`);
+  } catch (err) {
+    if (byId("pf-feedback")) byId("pf-feedback").textContent = "执行转移失败：" + String(err.message || err);
+    if (applyBtn) applyBtn.disabled = false;
+  }
 });

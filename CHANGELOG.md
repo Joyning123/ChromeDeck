@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.13.0
+
+### Major Release — Family Carpool Workbench + Flow & Colab Credits Probe + Wave B Multi-Browser / Tiling / Proxy Failover
+- **Full-Screen Family Carpool & Payment-Clean Workbench (`家庭组工作台`)** (`desktop/family-carpool.cjs`, `desktop/profile-probe.cjs`, `desktop/store.cjs`, `desktop/main.cjs`, `src/renderer/index.html`, `src/renderer/renderer.js`, `src/renderer/styles.css`):
+  - Added a dedicated top-level `家庭组工作台` navigation entry in the left sidebar switching the main pane into a full-screen 4-KPI Bento + 2-pane (`44% : 56%`) Mother/Child carpool workspace synced to all 8 pure light/dark themes.
+  - **Strict Domain Separation**: Strictly separated `region` (`policies.google.com/terms`, Antigravity eligibility only) from `paymentProfileStatus` + `paymentCountry` (`payments.google.com/gp/w/home/settings` + `one.google.com` `GI6Jdd`, exclusive basis for Google Family eligibility). Accounts with `no_profile` (**无支付资料**) are prioritized first as universal child white-cards that can join any country's Ultra manager directly.
+  - **Built-In Payment Closing & 4-Stage Automated Loop**: Supports single-row and batch child payment-profile closing right inside the workbench, with **"子号已有支付资料自动先关闭" enabled by default (`☑`)** and a hard backend safety guardrail (`isPaymentCloseProtected`) that strictly blocks closing the selected mother or any active Ultra/Pro non-member subscription. Automates Stage 1 (child payment close) → Stage 2 (mother family setup, AI Ultra sharing toggle & single-session 1–5 batch invite) → Stage 3 (concurrent child auto-login + direct invitation accept) → Stage 4 (`Free → Google AI Ultra` tier refresh & optional group move) with live step logs and cancellation.
+- **Google Flow & Google Colab Credits / CCU Probe** (`desktop/credits-probe.cjs`, `desktop/store.cjs`, `desktop/main.cjs`, `src/renderer/index.html`, `src/renderer/renderer.js`):
+  - Single offscreen browser session probing live 2026 endpoints: Google Flow (`flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=nzlxg` + Shadow DOM fallback) and Google Colab (`colab.research.google.com/tun/m/ccu-info?authuser=0` same-origin cookie fetch).
+  - Added single-account `测积分` action and Flow/Colab rows in the macOS Quick-Look Inspector, a `批量测 Flow / Colab 积分` concurrent modal, toggleable table micro-badges, plus `Flow / Colab` filter and sort options.
+- **Wave B — Multi-Browser Engines, Edge/Brave Hot-Swap, Grid Window Tiling & Proxy Auto-Failover** (`desktop/browser.cjs`, `desktop/default-chrome.cjs`, `desktop/window-tiler.cjs`, `desktop/wave-a.cjs`, `desktop/settings.cjs`):
+  - Extended isolated browser engine support to **Microsoft Edge** (`--edge`) and **Brave** (`--brave`) alongside Chrome and ShardX 158, and extended lossless atomic `.__chromedeck_origin__` default-browser hot-swap to Edge & Brave with a banner/settings target switcher.
+  - Added Win32 **Grid Window Tiling** (`⊞ 平铺` / `置前` / `最小化`) scoped strictly to workspace isolated browser windows inside `Screen.WorkingArea`.
+  - Added **One-Click Proxy Failover** (`代理一键故障转移`) with live connectivity scanning, dry-run preview table, and automatic same-country / AGY-clean / lowest-load replacement planning.
+
 ## v0.12.5
 
 ### UI Polish & Bugfix — Bento Icon Dropdown Popovers + Verify Queue Overflow Fix + Unified Tinted Dialogs

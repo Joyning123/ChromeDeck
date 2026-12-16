@@ -20,6 +20,35 @@ const path = require("node:path");
 const STATE_FILE = "default-chrome-state.json";
 const ORIGIN_SUFFIX = ".__chromedeck_origin__";
 
+const BROWSER_KIND_META = {
+  chrome: {
+    kind: "chrome",
+    label: "Google Chrome",
+    processName: "chrome.exe",
+    stateFile: "default-chrome-state.json",
+    relUserData: ["Google", "Chrome", "User Data"],
+  },
+  edge: {
+    kind: "edge",
+    label: "Microsoft Edge",
+    processName: "msedge.exe",
+    stateFile: "default-edge-state.json",
+    relUserData: ["Microsoft", "Edge", "User Data"],
+  },
+  brave: {
+    kind: "brave",
+    label: "Brave",
+    processName: "brave.exe",
+    stateFile: "default-brave-state.json",
+    relUserData: ["BraveSoftware", "Brave-Browser", "User Data"],
+  },
+};
+
+function browserKindMeta(kind = "chrome") {
+  const k = String(kind || "chrome").trim().toLowerCase();
+  return BROWSER_KIND_META[k] || BROWSER_KIND_META.chrome;
+}
+
 const TOP_LEVEL_FILES = ["Local State", "First Run"];
 const DEFAULT_INCLUDE_ENTRIES = [
   "Network",
@@ -71,6 +100,21 @@ const SKIP_BASENAMES = new Set([
   "device bound sessions-journal",
   "cookies-journal",
 ]);
+
+function resolveBrowserKindFromProgId(progId, command = "") {
+  const id = String(progId || "").trim();
+  const cmd = String(command || "").toLowerCase();
+  if (/^ChromeHTML/i.test(id) || cmd.includes("\\google\\chrome\\application\\chrome.exe")) {
+    return { browserKind: "chrome", supportedForHotSwap: true };
+  }
+  if (/^MSEdgeHTM/i.test(id) || cmd.includes("\\msedge.exe")) {
+    return { browserKind: "edge", supportedForHotSwap: true };
+  }
+  if (/^BraveHTML/i.test(id) || cmd.includes("\\brave.exe")) {
+    return { browserKind: "brave", supportedForHotSwap: true };
+  }
+  return { browserKind: "", supportedForHotSwap: false };
+}
 
 function classifyDefaultBrowserProgId(progId, command = "") {
   const id = String(progId || "").trim();
@@ -131,10 +175,15 @@ function shouldCopyPath(srcPath) {
   return true;
 }
 
-function defaultChromeUserDataDir() {
+function defaultUserDataDirFor(browserKind = "chrome") {
   const localAppData = process.env.LOCALAPPDATA || "";
   if (!localAppData) return "";
-  return path.join(localAppData, "Google", "Chrome", "User Data");
+  const meta = browserKindMeta(browserKind);
+  return path.join(localAppData, ...meta.relUserData);
+}
+
+function defaultChromeUserDataDir() {
+  return defaultUserDataDirFor("chrome");
 }
 
 function originBackupDirFor(userDataDir) {
@@ -146,8 +195,9 @@ function normalizeForCompare(p) {
   return path.resolve(String(p || "")).replace(/[\\/]+$/, "").toLowerCase();
 }
 
-function listDefaultChromePidsWin(userDataDir) {
+function listDefaultBrowserPidsWin(userDataDir, processName = "chrome.exe") {
   if (process.platform !== "win32") return [];
+  const safeProc = /^[a-zA-Z0-9_.-]+$/.test(String(processName || "")) ? String(processName) : "chrome.exe";
   try {
     const out = execFileSync(
       "powershell.exe",
@@ -155,7 +205,7 @@ function listDefaultChromePidsWin(userDataDir) {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress",
+        `Get-CimInstance Win32_Process -Filter "Name='${safeProc}'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`,
       ],
       { encoding: "utf8", windowsHide: true, timeout: 6000 },
     ).trim();
@@ -168,10 +218,8 @@ function listDefaultChromePidsWin(userDataDir) {
       const pid = Number(proc?.ProcessId);
       if (!Number.isInteger(pid) || pid <= 0) continue;
       const cmd = String(proc?.CommandLine || "");
-      // 跳过子进程带 --type=（只检查主进程/所有默认进程都按 user-data-dir 判定）
       const m = cmd.match(/--user-data-dir=(?:"([^"]+)"|'([^']+)'|(\S+))/i);
       if (!m) {
-        // 未显式指定 --user-data-dir → 就是系统默认 Chrome
         pids.push(pid);
       } else {
         const dir = m[1] || m[2] || m[3] || "";
@@ -184,6 +232,10 @@ function listDefaultChromePidsWin(userDataDir) {
   } catch {
     return [];
   }
+}
+
+function listDefaultChromePidsWin(userDataDir) {
+  return listDefaultBrowserPidsWin(userDataDir, "chrome.exe");
 }
 
 function killPidsWin(pids) {
@@ -268,16 +320,18 @@ function copyLoginStateTree(srcProfileDir, dstUserDataDir) {
 
 function createDefaultChromeManager({
   dataDirectory,
+  browserKind = "chrome",
   userDataDir = "",
   listRunningPids = null,
   killPids = null,
   detectSystemDefaultBrowser = null,
 } = {}) {
-  const effectiveUserDataDir = String(userDataDir || defaultChromeUserDataDir()).trim();
-  const statePath = path.join(dataDirectory, STATE_FILE);
+  const meta = browserKindMeta(browserKind);
+  const effectiveUserDataDir = String(userDataDir || defaultUserDataDirFor(meta.kind)).trim();
+  const statePath = path.join(dataDirectory, meta.stateFile);
   const findPids = typeof listRunningPids === "function"
-    ? () => listRunningPids(effectiveUserDataDir)
-    : () => listDefaultChromePidsWin(effectiveUserDataDir);
+    ? () => listRunningPids(effectiveUserDataDir, meta.processName)
+    : () => listDefaultBrowserPidsWin(effectiveUserDataDir, meta.processName);
   const doKillPids = typeof killPids === "function" ? killPids : killPidsWin;
   const doDetectDefaultBrowser = typeof detectSystemDefaultBrowser === "function"
     ? detectSystemDefaultBrowser
@@ -308,7 +362,7 @@ function createDefaultChromeManager({
     let pids = findPids();
     if (pids.length === 0) return { closedCount: 0 };
     if (!forceClose) {
-      const err = new Error(`检测到系统默认 Chrome 正在运行（${pids.length} 个进程），请先关闭系统默认 Chrome 或允许工作台一键安全关闭后再切换。`);
+      const err = new Error(`检测到系统默认 ${meta.label} 正在运行（${pids.length} 个进程），请先关闭系统默认 ${meta.label} 或允许工作台一键安全关闭后再切换。`);
       err.code = "DEFAULT_CHROME_RUNNING";
       throw err;
     }
@@ -320,7 +374,7 @@ function createDefaultChromeManager({
       sleepSync(250);
     }
     if (pids.length > 0) {
-      throw new Error("系统默认 Chrome 仍有进程未退出，请手动关闭全部系统 Chrome 窗口后重试。");
+      throw new Error(`系统默认 ${meta.label} 仍有进程未退出，请手动关闭全部系统 ${meta.label} 窗口后重试。`);
     }
     return { closedCount: 1 };
   }
@@ -330,9 +384,13 @@ function createDefaultChromeManager({
     const originBackupPath = effectiveUserDataDir ? originBackupDirFor(effectiveUserDataDir) : "";
     const hasOriginBackup = Boolean(originBackupPath && fs.existsSync(originBackupPath));
     const runningPids = effectiveUserDataDir ? findPids() : [];
-    const systemDefaultBrowser = doDetectDefaultBrowser();
+    const rawSysDef = doDetectDefaultBrowser();
+    const kindExtra = resolveBrowserKindFromProgId(rawSysDef?.progId, "");
+    const systemDefaultBrowser = { ...rawSysDef, ...kindExtra };
     return {
       available: Boolean(effectiveUserDataDir),
+      browserKind: meta.kind,
+      browserLabel: meta.label,
       active: Boolean(st?.activeAccountId),
       activeAccountId: st?.activeAccountId || "",
       activeEmail: st?.activeEmail || "",
@@ -468,10 +526,15 @@ module.exports = {
   createDefaultChromeManager,
   copyLoginStateTree,
   defaultChromeUserDataDir,
+  defaultUserDataDirFor,
+  browserKindMeta,
   originBackupDirFor,
   shouldCopyPath,
   classifyDefaultBrowserProgId,
+  resolveBrowserKindFromProgId,
   detectSystemDefaultBrowserWin,
+  listDefaultBrowserPidsWin,
   STATE_FILE,
   ORIGIN_SUFFIX,
+  BROWSER_KIND_META,
 };

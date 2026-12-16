@@ -610,16 +610,53 @@ function parseFamilyDetailsPage({ href = "", text = "", links = [] } = {}) {
   }
 
   let remainingSlots = null;
-  const remZh = raw.match(/还剩\s*(\d+)\s*个名额|還剩\s*(\d+)\s*個名額/);
-  const remEn = raw.match(/(\d+)\s+invitations?\s+left|(\d+)\s+spots?\s+left/i);
+  const remZh = raw.match(/还剩\s*(\d+)\s*个名额|還剩\s*(\d+)\s*個名額|还可邀请\s*(\d+)\s*人/);
+  const remEn = raw.match(/(\d+)\s+invitations?\s+left|(\d+)\s+spots?\s+left|\((\d+)\s+left\)/i);
   const remJa = raw.match(/残り\s*(\d+)\s*件/);
-  if (remZh) remainingSlots = Number(remZh[1] || remZh[2]);
-  else if (remEn) remainingSlots = Number(remEn[1] || remEn[2]);
+  if (remZh) remainingSlots = Number(remZh[1] || remZh[2] || remZh[3]);
+  else if (remEn) remainingSlots = Number(remEn[1] || remEn[2] || remEn[3]);
   else if (remJa) remainingSlots = Number(remJa[1]);
+  else if (/no invitations left|0\s+left|family group is full|名额已满|已达上限/i.test(raw)) {
+    remainingSlots = 0;
+  }
 
   let sharedPlan = "";
   const planMatch = raw.match(/(Google AI Ultra|Google AI Pro|Google One[^\r\n]{0,30})/i);
   if (planMatch) sharedPlan = planMatch[1].trim();
+
+  let familySharingEnabled = "unknown";
+  if (/sharing this plan with your family|sharing google one with your family|正在与家人群组共享此方案|正在與家庭群組共享此方案|已与家人群组共享|与家人共享此方案/i.test(raw)) {
+    familySharingEnabled = "yes";
+  }
+
+  const pendingInvites = [];
+  const pendingSet = new Set();
+  for (const item of linkList) {
+    const t = String(item?.text || "");
+    const h = String(item?.href || "");
+    if (/invitation|invited|待确认|已发送邀请|已邀請/i.test(t + " " + h)) {
+      const ms = t.match(EMAIL_RE) || [];
+      for (const em of ms) {
+        const clean = em.toLowerCase();
+        if (!clean.endsWith("group.calendar.google.com") && !pendingSet.has(clean)) {
+          pendingSet.add(clean);
+          pendingInvites.push(clean);
+        }
+      }
+    }
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    if (/pending\s+invitation|invitation\s+sent|已发送邀请|待确认/i.test(line)) {
+      const ms = line.match(EMAIL_RE) || [];
+      for (const em of ms) {
+        const clean = em.toLowerCase();
+        if (!clean.endsWith("group.calendar.google.com") && !pendingSet.has(clean)) {
+          pendingSet.add(clean);
+          pendingInvites.push(clean);
+        }
+      }
+    }
+  }
 
   let storageSummary = "";
   const storeZh = raw.match(/已使用\s*[\d.]+\s*[KMGT]?B[，,]\s*共\s*[\d.]+\s*[KMGT]?B/i);
@@ -629,15 +666,20 @@ function parseFamilyDetailsPage({ href = "", text = "", links = [] } = {}) {
 
   const noFamilyRe = /创建家人群组|建立家庭群組|Create a family group|ファミリー グループを作成|开始使用/i;
   const hasFamilyGroup = members.length > 0 || (Boolean(familyGroupId) && !noFamilyRe.test(raw));
+  if (remainingSlots == null && hasFamilyGroup && members.length > 0) {
+    remainingSlots = Math.max(0, 6 - members.length - pendingInvites.length);
+  }
 
   return {
     signedIn: true,
     hasFamilyGroup,
     familyGroupId,
     sharedPlan,
+    familySharingEnabled,
     storageSummary,
     remainingSlots,
     members,
+    pendingInvites,
   };
 }
 
@@ -652,14 +694,18 @@ function parseFamilyMemberPage(text) {
   return { email: found[0] || "" };
 }
 
-function resolveProbeBinary({ browser, account, chromePath = "", shardxBinaryPath = "" }) {
-  const engine = account?.browserEngine === "shardx" ? "shardx" : "chrome";
-  if (engine === "shardx") {
+function resolveProbeBinary({ browser, account, chromePath = "", shardxBinaryPath = "", edgePath = "", bravePath = "" }) {
+  const rawEng = String(account?.browserEngine || "chrome").toLowerCase();
+  if (rawEng === "shardx") {
     const exe = String(shardxBinaryPath || "").trim();
     if (!exe || !fs.existsSync(exe)) {
       throw new Error("未检测到 ShardX C++ 指纹内核 158，无法后台探测该账号。");
     }
-    return { engine, exe };
+    return { engine: "shardx", exe };
+  }
+  if ((rawEng === "edge" || rawEng === "brave") && typeof browser.findBrowserBinary === "function") {
+    const exe = browser.findBrowserBinary(rawEng, { chromePath, edgePath, bravePath });
+    if (exe) return { engine: rawEng, exe };
   }
   const chrome = browser.findChrome(chromePath);
   if (!chrome) throw new Error("未检测到 Google Chrome，无法后台探测该账号。");
@@ -1226,6 +1272,15 @@ async function probeAccountProfile({ browser, profileDir, account, bridgeProxyUr
           myAccount,
         });
 
+        let paymentCountry = "";
+        if (paymentData.paymentProfileStatus === "has_profile" && !reauthStable) {
+          try {
+            const snap = await readSettingsAndIframes(pageWs);
+            const det = parsePaymentProfileDetails({ topText: snap.topText, iframeTexts: snap.iframeTexts });
+            if (det?.country) paymentCountry = det.country;
+          } catch { /* non-fatal */ }
+        }
+
         // 兜底：仅当 myaccount 交叉核验仍无法确认（reauth_ambiguous / reauth_unverified）
         // 且账号库内保存有 2FA 或密码时，才尝试自动过一次「验证是您本人」拿终审结果；遇 rejected 立即停手不重试。
         if (
@@ -1238,13 +1293,21 @@ async function probeAccountProfile({ browser, profileDir, account, bridgeProxyUr
             const reauthRes = await completePaymentsReauth(pageWs, credentials, { maxSteps: 22 });
             if (reauthRes.ok && reauthRes.status === "settings_reached") {
               paymentData = { signedIn: true, paymentProfileStatus: "has_profile", reason: "reauth_verified_settings" };
+              try {
+                await sleep(800);
+                const snap = await readSettingsAndIframes(pageWs);
+                const det = parsePaymentProfileDetails({ topText: snap.topText, iframeTexts: snap.iframeTexts });
+                if (det?.country) paymentCountry = det.country;
+              } catch { /* non-fatal */ }
             } else if (reauthRes.ok && reauthRes.status === "no_profile") {
               paymentData = { signedIn: true, paymentProfileStatus: "no_profile", reason: "reauth_verified_signup" };
+              paymentCountry = "";
             } else if (reauthRes.status === "rejected") {
               paymentData = { signedIn: true, paymentProfileStatus: "unknown", reason: "reauth_rejected" };
             }
           } catch { /* non-fatal */ }
         }
+        paymentData.paymentCountry = paymentCountry;
       } catch { /* non-fatal */ }
     }
 
@@ -1256,6 +1319,7 @@ async function probeAccountProfile({ browser, profileDir, account, bridgeProxyUr
       ageStatus: ageData.ageStatus,
       ageMethods: ageData.methods || [],
       paymentProfileStatus: paymentData.paymentProfileStatus,
+      paymentCountry: paymentData.paymentCountry || "",
       paymentProbeReason: paymentData.reason || "",
     };
   } finally {
@@ -2284,6 +2348,9 @@ module.exports = {
   analyzeVerificationHistory,
   scanProfileVerifyBlockers,
   generateAdultBirthday,
+  launchOffscreenProbeSession,
+  cdpSend,
+  cdpClickAt,
   probeAccountProfile,
   probePaymentProfileDetails,
   closePaymentProfile,

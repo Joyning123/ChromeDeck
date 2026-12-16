@@ -19,9 +19,13 @@ const DEFAULT_SETTINGS = {
   varyWindowSize: true,
   matchRegionLang: false,
   chromePath: "",
+  edgePath: "",
+  bravePath: "",
   enableFingerprintSeed: false,
   defaultNewAccountEngine: "chrome",
+  defaultBrowserTarget: "chrome",
   shardxPath: "",
+  showCreditsBadges: true,
   autoQuotaEnabled: true,
   autoQuotaIntervalMin: 8,
   preferSocks5Export: false,
@@ -40,7 +44,8 @@ const DEFAULT_SETTINGS = {
 };
 
 const VALID_NET = new Set(["system", "direct", "proxy"]);
-const VALID_ENGINES = new Set(["chrome", "shardx"]);
+const VALID_ENGINES = new Set(["chrome", "shardx", "edge", "brave"]);
+const VALID_DEFAULT_BROWSER_TARGETS = new Set(["chrome", "edge", "brave"]);
 const VALID_CLASSIFICATION_MODES = new Set(["sidebar", "filter"]);
 const VALID_THEMES = new Set(["jade", "cobalt", "amber", "iris", "rose", "obsidian", "aurora", "nordic"]);
 const VALID_LANGUAGES = new Set(["zh-CN", "en-US"]);
@@ -108,9 +113,13 @@ function normalizeSettings(raw) {
     varyWindowSize: base.varyWindowSize !== false,
     matchRegionLang: Boolean(base.matchRegionLang),
     chromePath: String(base.chromePath || "").trim(),
+    edgePath: String(base.edgePath || "").trim(),
+    bravePath: String(base.bravePath || "").trim(),
     enableFingerprintSeed: Boolean(base.enableFingerprintSeed),
     defaultNewAccountEngine: VALID_ENGINES.has(base.defaultNewAccountEngine) ? base.defaultNewAccountEngine : "chrome",
+    defaultBrowserTarget: VALID_DEFAULT_BROWSER_TARGETS.has(base.defaultBrowserTarget) ? base.defaultBrowserTarget : "chrome",
     shardxPath: String(base.shardxPath || "").trim(),
+    showCreditsBadges: base.showCreditsBadges !== false,
     autoQuotaEnabled: base.autoQuotaEnabled !== false,
     autoQuotaIntervalMin: Math.max(2, Math.min(120, Math.floor(Number(base.autoQuotaIntervalMin) || 8))),
     preferSocks5Export: Boolean(base.preferSocks5Export),

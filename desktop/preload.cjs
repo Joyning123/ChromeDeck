@@ -36,4 +36,14 @@ contextBridge.exposeInMainWorld("accountWorkspace", {
     ipcRenderer.on("account-workspace:auto-quota-status", wrapped);
     return () => ipcRenderer.removeListener("account-workspace:auto-quota-status", wrapped);
   },
+  onCarpoolEvent(listener) {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on("account-workspace:carpool-event", wrapped);
+    return () => ipcRenderer.removeListener("account-workspace:carpool-event", wrapped);
+  },
+  onCreditsEvent(listener) {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on("account-workspace:credits-event", wrapped);
+    return () => ipcRenderer.removeListener("account-workspace:credits-event", wrapped);
+  },
 });

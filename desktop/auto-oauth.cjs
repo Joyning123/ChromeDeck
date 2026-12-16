@@ -1446,8 +1446,24 @@ function createAutoOAuthController({
     return getState();
   }
 
+  async function loginSingleAccount(accountId, opts = {}) {
+    const runCtx = {
+      runId: `login-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      get cancelled() {
+        return typeof opts?.isCancelled === "function" ? Boolean(opts.isCancelled()) : false;
+      },
+      activeSessions: new Set(),
+    };
+    return runSingleAccount(
+      String(accountId || "").trim(),
+      { mode: "login_only", visibleWindow: Boolean(opts?.visibleWindow) },
+      runCtx,
+    );
+  }
+
   return {
     startBatch,
+    loginSingleAccount,
     cancel,
     getState,
   };

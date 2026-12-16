@@ -13,7 +13,9 @@ const autoOAuthMod = require("./auto-oauth.cjs");
 const backupCdeckMod = require("./backup-cdeck.cjs");
 const batchImportMod = require("./batch-import.cjs");
 const browser = require("./browser.cjs");
+const creditsProbe = require("./credits-probe.cjs");
 const defaultChromeMod = require("./default-chrome.cjs");
+const familyCarpool = require("./family-carpool.cjs");
 const fingerprintMod = require("./fingerprint.cjs");
 const fivesimMod = require("./fivesim.cjs");
 const floatingMod = require("./floating.cjs");
@@ -31,6 +33,7 @@ const updaterMod = require("./updater.cjs");
 const verifyMod = require("./verify.cjs");
 const verifyFlowMod = require("../lib/verify-flow.js");
 const waveAMod = require("./wave-a.cjs");
+const windowTiler = require("./window-tiler.cjs");
 const { buildZip } = require("./zip.cjs");
 const APP_VERSION = String(require("../package.json").version || "0.11.0");
 
@@ -95,6 +98,9 @@ let verifyQueue = null;
 let trashStore = null;
 let oauthClientStore = null;
 let defaultChromeMgr = null;
+const defaultBrowserManagers = new Map();
+let carpoolJobState = { running: false, cancelled: false, action: "" };
+let creditsJobState = { running: false, cancelled: false };
 let antigravitySwitcher = null;
 let tray = null;
 let isQuitting = false;
@@ -156,13 +162,19 @@ function getTrashStore() {
   if (!trashStore) throw new Error("回收站备份尚未就绪，请稍后重试。");
   return trashStore;
 }
-function getDefaultChrome() {
-  if (!defaultChromeMgr) {
-    defaultChromeMgr = defaultChromeMod.createDefaultChromeManager({
+function getDefaultChrome(browserKind = "") {
+  const kind = ["chrome", "edge", "brave"].includes(String(browserKind || "").trim().toLowerCase())
+    ? String(browserKind).trim().toLowerCase()
+    : (getSettingsStore().get().defaultBrowserTarget || "chrome");
+  if (!defaultBrowserManagers.has(kind)) {
+    const mgr = defaultChromeMod.createDefaultChromeManager({
       dataDirectory: getStore().directory,
+      browserKind: kind,
     });
+    defaultBrowserManagers.set(kind, mgr);
+    if (kind === "chrome") defaultChromeMgr = mgr;
   }
-  return defaultChromeMgr;
+  return defaultBrowserManagers.get(kind);
 }
 function getAntigravitySwitcher() {
   if (!antigravitySwitcher) {
@@ -330,11 +342,18 @@ function accountProfileDir(account) {
   return getStore().profileDirectory(account.id, account?.browserEngine || "chrome");
 }
 
+function allProfileDirsFor(accountId) {
+  const s = getStore();
+  return ["chrome", "shardx", "edge", "brave"].map((eng) => s.profileDirectory(accountId, eng));
+}
+
 function getBrowserEnvOptions(account) {
   const cfg = getSettingsStore().get();
   const runtime = getShardXRuntime();
   return {
     chromePath: cfg.chromePath || "",
+    edgePath: cfg.edgePath || "",
+    bravePath: cfg.bravePath || "",
     preventWebRtcLeak: cfg.preventWebRtcLeak !== false,
     varyWindowSize: cfg.varyWindowSize !== false,
     matchRegionLang: Boolean(cfg.matchRegionLang),
@@ -419,6 +438,12 @@ async function handleWorkspaceData(args) {
     oauthClient: rt.getDefaultClientSummary(),
     extensions: verifyMod.listInstalledExtensions(s.directory, cfg.customQrExtensionDir || ""),
     defaultChrome: getCachedDefaultChromeStatus(false),
+    installedBrowsers: browser.detectInstalledBrowsers({
+      chromePath: cfg.chromePath || "",
+      edgePath: cfg.edgePath || "",
+      bravePath: cfg.bravePath || "",
+      shardxPath: getShardXRuntime(false).binaryPath || "",
+    }),
     antigravityEnv: getCachedAntigravityEnv(false),
     shardxRuntime: getShardXRuntime(false),
     fpTimezoneOptions: fingerprintMod.TIMEZONE_OPTIONS,
@@ -434,6 +459,7 @@ async function handleSaveAccount(args) {
     if (draft.termsEffectiveDate === undefined) draft.termsEffectiveDate = existing.termsEffectiveDate || "";
     if (draft.ageStatus === undefined) draft.ageStatus = existing.ageStatus || "unknown";
     if (draft.paymentProfileStatus === undefined) draft.paymentProfileStatus = existing.paymentProfileStatus || "unknown";
+    if (draft.paymentCountry === undefined) draft.paymentCountry = existing.paymentCountry || "";
     if (draft.accountGroup === undefined) draft.accountGroup = existing.accountGroup || "";
     if (draft.createdAt === undefined) draft.createdAt = existing.createdAt || "";
     if (draft.browserEngine === undefined) draft.browserEngine = existing.browserEngine || "chrome";
@@ -447,6 +473,19 @@ async function handleSaveAccount(args) {
     if (draft.familyGroupName === undefined) draft.familyGroupName = existing.familyGroupName || "";
     if (draft.familyRole === undefined) draft.familyRole = existing.familyRole || "";
     if (draft.familySlot === undefined) draft.familySlot = existing.familySlot || 0;
+    if (draft.familyRemainingSlots === undefined) draft.familyRemainingSlots = existing.familyRemainingSlots ?? -1;
+    if (draft.familySharingEnabled === undefined) draft.familySharingEnabled = existing.familySharingEnabled || "unknown";
+    if (draft.familyPendingInvites === undefined) draft.familyPendingInvites = existing.familyPendingInvites || [];
+    if (draft.familyCheckedAt === undefined) draft.familyCheckedAt = existing.familyCheckedAt || "";
+    if (draft.flowCredits === undefined) draft.flowCredits = existing.flowCredits ?? -1;
+    if (draft.flowTotalCredits === undefined) draft.flowTotalCredits = existing.flowTotalCredits ?? -1;
+    if (draft.flowResetAt === undefined) draft.flowResetAt = existing.flowResetAt || "";
+    if (draft.flowTier === undefined) draft.flowTier = existing.flowTier || "";
+    if (draft.flowCheckedAt === undefined) draft.flowCheckedAt = existing.flowCheckedAt || "";
+    if (draft.colabCcu === undefined) draft.colabCcu = existing.colabCcu ?? -1;
+    if (draft.colabTier === undefined) draft.colabTier = existing.colabTier || "";
+    if (draft.colabEligibleGpus === undefined) draft.colabEligibleGpus = existing.colabEligibleGpus || [];
+    if (draft.colabCheckedAt === undefined) draft.colabCheckedAt = existing.colabCheckedAt || "";
     if (draft.consoleVerified === undefined) draft.consoleVerified = existing.consoleVerified || "unknown";
     if (draft.consoleVerifiedAt === undefined) draft.consoleVerifiedAt = existing.consoleVerifiedAt || "";
     if (draft.verifyPassCount === undefined) draft.verifyPassCount = Number(existing.verifyPassCount) || 0;
@@ -580,7 +619,7 @@ async function handleImportBatchCards(args) {
   const defaultNetworkMode = ["system", "direct", "proxy"].includes(args?.networkMode)
     ? args.networkMode
     : "";
-  const defaultBrowserEngine = ["chrome", "shardx"].includes(args?.browserEngine)
+  const defaultBrowserEngine = ["chrome", "shardx", "edge", "brave"].includes(args?.browserEngine)
     ? args.browserEngine
     : (getSettingsStore().get().defaultNewAccountEngine || "chrome");
   const defaultProxyUrl = defaultNetworkMode === "proxy" && String(args?.proxyUrl || "").trim()
@@ -860,10 +899,9 @@ async function handleDeleteAccount(args) {
   const removeProfile = Boolean(args?.removeProfile);
   const s = getStore();
   const account = s.get(id);
-  const chromeDir = s.profileDirectory(account.id, "chrome");
-  const shardxDir = s.profileDirectory(account.id, "shardx");
+  const allDirs = allProfileDirsFor(account.id);
 
-  if (removeProfile && (browser.isProfileRunning(chromeDir) || browser.isProfileRunning(shardxDir))) {
+  if (removeProfile && allDirs.some((d) => browser.isProfileRunning(d))) {
     throw new Error("该账号的浏览器窗口正在运行，请先点「关闭」后再勾选删除 Profile。");
   }
 
@@ -883,9 +921,9 @@ async function handleDeleteAccount(args) {
 
   let profileRemoved = false;
   if (removeProfile) {
-    const r1 = browser.removeProfileDir(chromeDir);
-    const r2 = browser.removeProfileDir(shardxDir);
-    profileRemoved = r1 || r2;
+    for (const dir of allDirs) {
+      if (browser.removeProfileDir(dir)) profileRemoved = true;
+    }
   }
   floating?.pushState();
   return {
@@ -930,9 +968,8 @@ async function handleBatchDeleteAccounts(args) {
   const trashSnapshots = [];
 
   for (const account of targets) {
-    const chromeDir = s.profileDirectory(account.id, "chrome");
-    const shardxDir = s.profileDirectory(account.id, "shardx");
-    const running = browser.isProfileRunning(chromeDir) || browser.isProfileRunning(shardxDir);
+    const allDirs = allProfileDirsFor(account.id);
+    const running = allDirs.some((d) => browser.isProfileRunning(d));
     if (profileAction !== "keep" && running) {
       skippedRunning.push({ id: account.id, email: account.email });
       continue;
@@ -953,7 +990,7 @@ async function handleBatchDeleteAccounts(args) {
       const movedDirs = [];
       let profileRemoved = false;
       if (profileAction === "move_backup") {
-        for (const dir of [chromeDir, shardxDir]) {
+        for (const dir of allDirs) {
           if (!fs.existsSync(dir)) continue;
           const dest = path.join(movedProfilesDir, path.basename(dir));
           fs.renameSync(dir, dest);
@@ -963,9 +1000,9 @@ async function handleBatchDeleteAccounts(args) {
           fs.appendFileSync(logFile, `${new Date().toISOString()} | ${account.id} | ${account.email} | ${movedDirs.join(", ") || "no-profile"}\n`, "utf8");
         } catch { /* ignore */ }
       } else if (profileAction === "delete") {
-        const r1 = browser.removeProfileDir(chromeDir);
-        const r2 = browser.removeProfileDir(shardxDir);
-        profileRemoved = r1 || r2;
+        for (const dir of allDirs) {
+          if (browser.removeProfileDir(dir)) profileRemoved = true;
+        }
       }
 
       deleted.push({ id: account.id, email: account.email, profileRemoved, movedDirs });
@@ -1220,7 +1257,7 @@ async function handleCloseAccount(args) {
   const s = getStore();
   const account = s.get(String(args?.id || ""));
   verifyController?.clearAccount(account.id);
-  const dirs = [s.profileDirectory(account.id, "chrome"), s.profileDirectory(account.id, "shardx")];
+  const dirs = allProfileDirsFor(account.id);
   let closedCount = 0;
   for (const dir of dirs) {
     if (browser.isProfileRunning(dir)) {
@@ -1264,7 +1301,7 @@ function allocateQueueFreePort() {
 function isAccountBrowserRunning(accountId) {
   const s = getStore();
   const account = s.get(String(accountId || ""));
-  const dirs = [s.profileDirectory(account.id, "chrome"), s.profileDirectory(account.id, "shardx")];
+  const dirs = allProfileDirsFor(account.id);
   return dirs.some((dir) => browser.isProfileRunning(dir));
 }
 
@@ -1882,7 +1919,10 @@ async function prepareOffscreenProbeContext(accountId) {
     }
   }
 
-  let probeChromePath = getSettingsStore().get().chromePath || "";
+  const cfg = getSettingsStore().get();
+  let probeChromePath = cfg.chromePath || "";
+  let probeEdgePath = cfg.edgePath || "";
+  let probeBravePath = cfg.bravePath || "";
   let probeShardxPath = "";
   const probeExtraArgs = [];
   if (account.browserEngine === "shardx") {
@@ -1910,6 +1950,8 @@ async function prepareOffscreenProbeContext(accountId) {
     profileDir,
     bridgeProxyUrl,
     probeChromePath,
+    probeEdgePath,
+    probeBravePath,
     probeShardxPath,
     probeExtraArgs,
     credentials,
@@ -1920,7 +1962,7 @@ async function handleProbeProfileInfo(args) {
   const accountId = String(args?.accountId || "");
   if (!accountId) throw new Error("缺少账号标识。");
   const ctx = await prepareOffscreenProbeContext(accountId);
-  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
+  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeEdgePath, probeBravePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
 
   const res = await profileProbe.probeAccountProfile({
     browser,
@@ -1928,6 +1970,8 @@ async function handleProbeProfileInfo(args) {
     account,
     bridgeProxyUrl,
     chromePath: probeChromePath,
+    edgePath: probeEdgePath,
+    bravePath: probeBravePath,
     shardxBinaryPath: probeShardxPath,
     extraArgs: probeExtraArgs,
     credentials,
@@ -1939,6 +1983,8 @@ async function handleProbeProfileInfo(args) {
     if (res.effectiveDate) patch.termsEffectiveDate = res.effectiveDate;
     if (res.ageStatus && res.ageStatus !== "unknown") patch.ageStatus = res.ageStatus;
     if (res.paymentProfileStatus && res.paymentProfileStatus !== "unknown") patch.paymentProfileStatus = res.paymentProfileStatus;
+    if (res.paymentCountry) patch.paymentCountry = familyCarpool.normalizePaymentCountry(res.paymentCountry);
+    else if (res.paymentProfileStatus === "no_profile") patch.paymentCountry = "";
     if (res.ageStatus === "needs_birthday") {
       const curTags = Array.isArray(account.tags) ? account.tags : [];
       if (!curTags.includes("缺生日")) patch.tags = [...curTags, "缺生日"];
@@ -1956,7 +2002,7 @@ async function handleProbePaymentDetails(args) {
   const accountId = String(args?.accountId || "");
   if (!accountId) throw new Error("缺少账号标识。");
   const ctx = await prepareOffscreenProbeContext(accountId);
-  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
+  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeEdgePath, probeBravePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
 
   const res = await profileProbe.probePaymentProfileDetails({
     browser,
@@ -1964,16 +2010,21 @@ async function handleProbePaymentDetails(args) {
     account,
     bridgeProxyUrl,
     chromePath: probeChromePath,
+    edgePath: probeEdgePath,
+    bravePath: probeBravePath,
     shardxBinaryPath: probeShardxPath,
     extraArgs: probeExtraArgs,
     credentials,
   });
 
   if (res.signedIn && res.paymentProfileStatus && res.paymentProfileStatus !== "unknown") {
-    syncAccountCheckMetadata(account.id, {
+    const patch = {
       checkedOn: localDateIso(),
       paymentProfileStatus: res.paymentProfileStatus,
-    });
+    };
+    if (res.country) patch.paymentCountry = familyCarpool.normalizePaymentCountry(res.country);
+    else if (res.paymentProfileStatus === "no_profile") patch.paymentCountry = "";
+    syncAccountCheckMetadata(account.id, patch);
     floating?.pushState();
   }
   return { ...res, email: account.email };
@@ -1983,7 +2034,7 @@ async function handleClosePaymentProfile(args) {
   const accountId = String(args?.accountId || "");
   if (!accountId) throw new Error("缺少账号标识。");
   const ctx = await prepareOffscreenProbeContext(accountId);
-  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
+  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeEdgePath, probeBravePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
 
   const res = await profileProbe.closePaymentProfile({
     browser,
@@ -1991,6 +2042,8 @@ async function handleClosePaymentProfile(args) {
     account,
     bridgeProxyUrl,
     chromePath: probeChromePath,
+    edgePath: probeEdgePath,
+    bravePath: probeBravePath,
     shardxBinaryPath: probeShardxPath,
     extraArgs: probeExtraArgs,
     credentials,
@@ -2000,6 +2053,7 @@ async function handleClosePaymentProfile(args) {
     syncAccountCheckMetadata(account.id, {
       checkedOn: localDateIso(),
       paymentProfileStatus: "no_profile",
+      paymentCountry: "",
     });
     floating?.pushState();
   }
@@ -3814,9 +3868,8 @@ async function handleDeleteBannedAccounts(args) {
   const deleted = [];
   const skippedRunning = [];
   for (const acc of targets) {
-    const chromeDir = s.profileDirectory(acc.id, "chrome");
-    const shardxDir = s.profileDirectory(acc.id, "shardx");
-    if (removeProfile && (browser.isProfileRunning(chromeDir) || browser.isProfileRunning(shardxDir))) {
+    const allDirs = allProfileDirsFor(acc.id);
+    if (removeProfile && allDirs.some((d) => browser.isProfileRunning(d))) {
       skippedRunning.push(acc.email);
       continue;
     }
@@ -3825,8 +3878,7 @@ async function handleDeleteBannedAccounts(args) {
     try { getVault().remove(acc.id); } catch { /* ignore */ }
     try { getSecretsVault().remove(acc.id); } catch { /* ignore */ }
     if (removeProfile) {
-      browser.removeProfileDir(chromeDir);
-      browser.removeProfileDir(shardxDir);
+      for (const d of allDirs) browser.removeProfileDir(d);
     }
     deleted.push(acc.email);
   }
@@ -3867,18 +3919,29 @@ async function handleProbeFamilyGroup(args) {
     });
   }
 
+  const cfg = getSettingsStore().get();
   const res = await profileProbe.probeFamilyGroup({
     browser,
     profileDir,
     account,
     bridgeProxyUrl,
     chromePath: probeChromePath,
+    edgePath: cfg.edgePath || "",
+    bravePath: cfg.bravePath || "",
     shardxBinaryPath: probeShardxPath,
   });
 
   if (!res.signedIn) {
     throw new Error("该账号浏览器 Profile 尚未登录 Google，请先打开或授权登录一次后再探测家庭组。");
   }
+
+  try {
+    const famPatch = { familyCheckedAt: new Date().toISOString() };
+    if (Number.isInteger(res.remainingSlots) && res.remainingSlots >= 0) famPatch.familyRemainingSlots = res.remainingSlots;
+    if (res.familySharingEnabled && res.familySharingEnabled !== "unknown") famPatch.familySharingEnabled = res.familySharingEnabled;
+    if (Array.isArray(res.pendingInvites)) famPatch.familyPendingInvites = res.pendingInvites;
+    syncAccountCheckMetadata(account.id, famPatch);
+  } catch { /* non-fatal */ }
 
   // 与当前工作台账号列表按邮箱匹配（支持 Gmail 中间带点/不带点等价匹配，如 alice.smith@example.com <-> alicesmith@example.com）
   const byEmail = new Map(allAccounts.map((a) => [a.email.toLowerCase(), a]));
@@ -4437,6 +4500,843 @@ async function handleFiveSimFinish(args) {
   return getFiveSimClient().finishOrder(key, orderId);
 }
 
+// ---------------------------------------------------------------- v0.13.0 家庭组拼车、Flow/Colab 积分与 Wave B 故障转移
+
+function emitCarpoolEvent(payload) {
+  if (window && !window.isDestroyed()) {
+    try { window.webContents.send("account-workspace:carpool-event", payload); } catch { /* ignore */ }
+  }
+}
+
+function emitCreditsEvent(payload) {
+  if (window && !window.isDestroyed()) {
+    try { window.webContents.send("account-workspace:credits-event", payload); } catch { /* ignore */ }
+  }
+}
+
+function notifyMainRefresh() {
+  if (window && !window.isDestroyed()) {
+    try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
+  }
+}
+
+async function runWithConcurrency(items, concurrency, workerFn) {
+  const limit = Math.max(1, Math.min(6, Math.floor(Number(concurrency) || 2)));
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function runner() {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) break;
+      results[idx] = await workerFn(items[idx], idx);
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < Math.min(limit, items.length); i += 1) {
+    workers.push(runner());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
+async function ensureOffscreenSignedIn(accountId, { autoLogin = true, isCancelled = null, onLog = null } = {}) {
+  if (!autoLogin || !autoOAuth?.loginSingleAccount) return { ok: false, skipped: true };
+  if (typeof isCancelled === "function" && isCancelled()) return { ok: false, cancelled: true };
+  const acc = getStore().get(accountId);
+  if (typeof onLog === "function") onLog(`${acc.email} 未登录浏览器，正在后台自动登录…`);
+  const loginRes = await autoOAuth.loginSingleAccount(accountId, { isCancelled });
+  if (loginRes?.status === "success") {
+    return { ok: true, loginRes };
+  }
+  return { ok: false, error: loginRes?.reason || "后台自动登录失败", loginRes };
+}
+
+function applyMotherProbePatch(accountId, res) {
+  if (!res || !res.signedIn) return;
+  const nowIso = new Date().toISOString();
+  const patch = {
+    checkedOn: localDateIso(),
+    familyCheckedAt: nowIso,
+  };
+  if (res.paymentProfileStatus && res.paymentProfileStatus !== "unknown") {
+    patch.paymentProfileStatus = res.paymentProfileStatus;
+  }
+  if (res.paymentCountry) {
+    patch.paymentCountry = familyCarpool.normalizePaymentCountry(res.paymentCountry);
+  } else if (res.paymentProfileStatus === "no_profile") {
+    patch.paymentCountry = "";
+  }
+  if (Number.isInteger(res.remainingSlots) && res.remainingSlots >= 0) {
+    patch.familyRemainingSlots = res.remainingSlots;
+  }
+  if (res.familySharingEnabled && res.familySharingEnabled !== "unknown") {
+    patch.familySharingEnabled = res.familySharingEnabled;
+  }
+  if (Array.isArray(res.pendingInvites)) {
+    patch.familyPendingInvites = res.pendingInvites;
+  }
+  if (res.hasFamilyGroup && res.familyGroupId) {
+    patch.familyGroupId = res.familyGroupId;
+  }
+  if (res.isManager) {
+    patch.familyRole = "manager";
+  } else if (res.hasFamilyGroup) {
+    const cur = getStore().get(accountId);
+    if (!cur.familyRole) patch.familyRole = "member";
+  }
+  syncAccountCheckMetadata(accountId, patch);
+}
+
+async function probeSingleAccountPaymentAndFamily(accountId, { autoLogin = true, isCancelled = null, onLog = null } = {}) {
+  const ctx = await prepareOffscreenProbeContext(accountId);
+  const runProbe = () => familyCarpool.probeMotherStatus({
+    browser,
+    profileDir: ctx.profileDir,
+    account: ctx.account,
+    bridgeProxyUrl: ctx.bridgeProxyUrl,
+    chromePath: ctx.probeChromePath,
+    edgePath: ctx.probeEdgePath,
+    bravePath: ctx.probeBravePath,
+    shardxBinaryPath: ctx.probeShardxPath,
+    extraArgs: ctx.probeExtraArgs,
+    credentials: ctx.credentials,
+  });
+
+  let res = await runProbe();
+  if (!res.signedIn && autoLogin) {
+    const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+    if (login.ok) {
+      res = await runProbe();
+    }
+  }
+  if (res.signedIn) {
+    applyMotherProbePatch(accountId, res);
+  }
+  return { accountId, email: ctx.account.email, ...res };
+}
+
+async function handleCarpoolProbePayments(args) {
+  if (carpoolJobState.running) throw new Error("家庭组工作台已有任务在运行，请等待完成或先点击停止。");
+  const s = getStore();
+  const all = s.list();
+  let ids = Array.isArray(args?.accountIds) ? args.accountIds.map((x) => String(x || "").trim()).filter(Boolean) : [];
+  if (ids.length === 0) {
+    ids = all
+      .filter((a) => !a.paymentProfileStatus || a.paymentProfileStatus === "unknown" || (a.paymentProfileStatus === "has_profile" && !a.paymentCountry))
+      .map((a) => a.id);
+  }
+  ids = [...new Set(ids)];
+  if (ids.length === 0) return { ok: true, total: 0, done: 0, okCount: 0, failCount: 0, results: [] };
+
+  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  const autoLogin = args?.autoLogin !== false;
+  carpoolJobState = { running: true, cancelled: false, action: "probe_payments" };
+  let done = 0;
+  let okCount = 0;
+  let failCount = 0;
+  emitCarpoolEvent({ type: "start", action: "probe_payments", total: ids.length, done: 0, message: `开始批量探测 ${ids.length} 个账号支付资料与家庭状态…` });
+
+  try {
+    const results = await runWithConcurrency(ids, concurrency, async (accountId) => {
+      if (carpoolJobState.cancelled) return { accountId, skipped: true, cancelled: true };
+      const acc = s.list().find((a) => a.id === accountId);
+      const email = acc?.email || accountId;
+      emitCarpoolEvent({ type: "log", level: "info", email, message: `正在探测 ${email} 支付资料与家庭态…` });
+      try {
+        const r = await probeSingleAccountPaymentAndFamily(accountId, {
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email, message: msg }),
+        });
+        done += 1;
+        if (r.signedIn) {
+          okCount += 1;
+          const desc = r.paymentProfileStatus === "no_profile"
+            ? "无支付资料（万能白卡）"
+            : r.paymentProfileStatus === "has_profile"
+              ? `有支付资料 (${r.paymentCountry || "未知国家"})`
+              : "支付状态未知";
+          const slotDesc = Number.isInteger(r.remainingSlots) && r.remainingSlots >= 0 ? ` · 剩 ${r.remainingSlots} 位` : "";
+          emitCarpoolEvent({ type: "progress", action: "probe_payments", total: ids.length, done, okCount, failCount, email, level: "ok", message: `${email} → ${desc}${slotDesc}` });
+        } else {
+          failCount += 1;
+          emitCarpoolEvent({ type: "progress", action: "probe_payments", total: ids.length, done, okCount, failCount, email, level: "warn", message: `${email} → 未登录或探测失败` });
+        }
+        notifyMainRefresh();
+        return r;
+      } catch (err) {
+        done += 1;
+        failCount += 1;
+        const msg = String(err?.message || err);
+        emitCarpoolEvent({ type: "progress", action: "probe_payments", total: ids.length, done, okCount, failCount, email, level: "err", message: `${email} → ${msg}` });
+        return { accountId, email, ok: false, error: msg };
+      }
+    });
+    const cancelled = carpoolJobState.cancelled;
+    emitCarpoolEvent({ type: "done", action: "probe_payments", total: ids.length, done, okCount, failCount, cancelled, message: cancelled ? `已手动停止（完成 ${done}/${ids.length}）` : `探测完成：成功 ${okCount}，失败 ${failCount}` });
+    floating?.pushState();
+    return { ok: true, total: ids.length, done, okCount, failCount, cancelled, results };
+  } finally {
+    carpoolJobState = { running: false, cancelled: false, action: "" };
+  }
+}
+
+async function handleCarpoolSetupMother(args) {
+  if (carpoolJobState.running) throw new Error("家庭组工作台已有任务在运行，请等待完成或先点击停止。");
+  const motherId = String(args?.motherId || args?.accountId || "").trim();
+  if (!motherId) throw new Error("请先选择母号。");
+  const autoLogin = args?.autoLogin !== false;
+  carpoolJobState = { running: true, cancelled: false, action: "setup_mother" };
+  try {
+    const ctx = await prepareOffscreenProbeContext(motherId);
+    emitCarpoolEvent({ type: "start", action: "setup_mother", total: 1, done: 0, message: `正在为母号 ${ctx.account.email} 建家并开启家庭共享…` });
+    const runSetup = () => familyCarpool.setupMotherAndInvite({
+      browser,
+      profileDir: ctx.profileDir,
+      account: ctx.account,
+      bridgeProxyUrl: ctx.bridgeProxyUrl,
+      chromePath: ctx.probeChromePath,
+      edgePath: ctx.probeEdgePath,
+      bravePath: ctx.probeBravePath,
+      shardxBinaryPath: ctx.probeShardxPath,
+      invitees: [],
+      ensureSharing: true,
+      onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: `[母号] ${step}` }),
+    });
+    let res = await runSetup();
+    if (res.status === "need_login" && autoLogin) {
+      const login = await ensureOffscreenSignedIn(motherId, {
+        autoLogin,
+        isCancelled: () => carpoolJobState.cancelled,
+        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
+      });
+      if (login.ok) res = await runSetup();
+    }
+    if (res.ok) {
+      const patch = {
+        checkedOn: localDateIso(),
+        familyCheckedAt: new Date().toISOString(),
+        familyRole: "manager",
+      };
+      if (!ctx.account.familyGroupId) patch.familyGroupId = res.familyGroupId || `fam-${ctx.account.id.slice(0, 8)}`;
+      if (!ctx.account.familyGroupName) patch.familyGroupName = `${ctx.account.email.split("@")[0].slice(0, 14)} · Ultra`;
+      if (Number.isInteger(res.remainingSlots) && res.remainingSlots >= 0) patch.familyRemainingSlots = res.remainingSlots;
+      if (res.sharingEnabled && res.sharingEnabled !== "unknown") patch.familySharingEnabled = res.sharingEnabled;
+      syncAccountCheckMetadata(motherId, patch);
+      notifyMainRefresh();
+      floating?.pushState();
+    }
+    emitCarpoolEvent({
+      type: "done",
+      action: "setup_mother",
+      total: 1,
+      done: 1,
+      okCount: res.ok ? 1 : 0,
+      failCount: res.ok ? 0 : 1,
+      message: res.ok ? `母号 ${ctx.account.email} 建家与共享检查完成（剩 ${res.remainingSlots ?? "?"} 位）` : `母号处理失败：${res.reason || res.error || "请检查登录态"}`,
+    });
+    return { email: ctx.account.email, ...res };
+  } finally {
+    carpoolJobState = { running: false, cancelled: false, action: "" };
+  }
+}
+
+async function closeSingleChildPaymentGuarded(accountId, { motherId = "", autoLogin = true, isCancelled = null, onLog = null } = {}) {
+  const acc = getStore().get(accountId);
+  const guard = familyCarpool.isPaymentCloseProtected(acc, { motherId });
+  if (guard.protected) {
+    return {
+      accountId,
+      email: acc.email,
+      ok: false,
+      status: "skipped_protected",
+      reason: guard.reason || "受保护的付费/母号账号，已拒绝关闭支付资料",
+    };
+  }
+  const ctx = await prepareOffscreenProbeContext(accountId);
+  const runClose = () => profileProbe.closePaymentProfile({
+    browser,
+    profileDir: ctx.profileDir,
+    account: ctx.account,
+    bridgeProxyUrl: ctx.bridgeProxyUrl,
+    chromePath: ctx.probeChromePath,
+    edgePath: ctx.probeEdgePath,
+    bravePath: ctx.probeBravePath,
+    shardxBinaryPath: ctx.probeShardxPath,
+    extraArgs: ctx.probeExtraArgs,
+    credentials: ctx.credentials,
+  });
+  let res = await runClose();
+  if (!res.signedIn && autoLogin) {
+    const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+    if (login.ok) res = await runClose();
+  }
+  if (res.ok && (res.status === "closed" || res.status === "already_no_profile")) {
+    syncAccountCheckMetadata(accountId, {
+      checkedOn: localDateIso(),
+      paymentProfileStatus: "no_profile",
+      paymentCountry: "",
+    });
+  }
+  return { accountId, email: acc.email, ...res };
+}
+
+async function handleCarpoolCloseChildPayments(args) {
+  if (carpoolJobState.running) throw new Error("家庭组工作台已有任务在运行，请等待完成或先点击停止。");
+  const ids = [...new Set((Array.isArray(args?.accountIds) ? args.accountIds : []).map((x) => String(x || "").trim()).filter(Boolean))];
+  if (ids.length === 0) throw new Error("请先勾选需要关闭支付资料的子号。");
+  const motherId = String(args?.motherId || "").trim();
+  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  const autoLogin = args?.autoLogin !== false;
+
+  carpoolJobState = { running: true, cancelled: false, action: "close_payments" };
+  let done = 0;
+  let okCount = 0;
+  let failCount = 0;
+  let skippedCount = 0;
+  emitCarpoolEvent({ type: "start", action: "close_payments", total: ids.length, done: 0, message: `准备关闭 ${ids.length} 个子号的支付资料…` });
+
+  try {
+    const results = await runWithConcurrency(ids, concurrency, async (accountId) => {
+      if (carpoolJobState.cancelled) return { accountId, skipped: true, cancelled: true };
+      const acc = getStore().list().find((a) => a.id === accountId);
+      const email = acc?.email || accountId;
+      emitCarpoolEvent({ type: "log", level: "info", email, message: `正在处理 ${email} 支付资料…` });
+      try {
+        const r = await closeSingleChildPaymentGuarded(accountId, {
+          motherId,
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email, message: msg }),
+        });
+        done += 1;
+        if (r.status === "skipped_protected") {
+          skippedCount += 1;
+          emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "warn", message: `${email} → 已保护跳过（${r.reason}）` });
+        } else if (r.ok && (r.status === "closed" || r.status === "already_no_profile")) {
+          okCount += 1;
+          emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "ok", message: `${email} → ${r.status === "closed" ? "支付资料已关闭（现为万能白卡）" : "原本即无支付资料"}` });
+        } else {
+          failCount += 1;
+          emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "err", message: `${email} → ${r.detail || r.error || r.status || "关闭失败"}` });
+        }
+        notifyMainRefresh();
+        return r;
+      } catch (err) {
+        done += 1;
+        failCount += 1;
+        emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "err", message: `${email} → ${String(err?.message || err)}` });
+        return { accountId, email, ok: false, error: String(err?.message || err) };
+      }
+    });
+    const cancelled = carpoolJobState.cancelled;
+    emitCarpoolEvent({ type: "done", action: "close_payments", total: ids.length, done, okCount, failCount, skippedCount, cancelled, message: `子号支付资料处理结束：成功 ${okCount}，保护跳过 ${skippedCount}，失败 ${failCount}` });
+    floating?.pushState();
+    return { ok: true, total: ids.length, done, okCount, failCount, skippedCount, cancelled, results };
+  } finally {
+    carpoolJobState = { running: false, cancelled: false, action: "" };
+  }
+}
+
+async function handleCarpoolRunLoop(args) {
+  if (carpoolJobState.running) throw new Error("家庭组工作台已有任务在运行，请等待完成或先点击停止。");
+  const s = getStore();
+  const motherId = String(args?.motherId || "").trim();
+  if (!motherId) throw new Error("请先在左侧选择母号（Ultra 车头）。");
+  const mother = s.get(motherId);
+  const childIds = [...new Set((Array.isArray(args?.childIds) ? args.childIds : []).map((x) => String(x || "").trim()).filter((id) => id && id !== motherId))];
+  const externalEmails = [...new Set(
+    (Array.isArray(args?.externalEmails) ? args.externalEmails : [])
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)),
+  )];
+  if (childIds.length === 0 && externalEmails.length === 0) {
+    throw new Error("请至少勾选 1 个子号或输入 1 个外部 Gmail 邮箱。");
+  }
+
+  const autoCloseChildPayments = args?.autoCloseChildPayments !== false;
+  const autoSetupMother = args?.autoSetupMother !== false;
+  const autoAcceptChildren = args?.autoAcceptChildren !== false;
+  const autoRefreshTier = args?.autoRefreshTier !== false;
+  const autoLogin = args?.autoLogin !== false;
+  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  const targetGroup = String(args?.targetGroup || "").trim();
+  if (targetGroup) registerCustomGroupName(targetGroup);
+
+  carpoolJobState = { running: true, cancelled: false, action: "run_loop" };
+  const summary = {
+    motherEmail: mother.email,
+    closedPayments: [],
+    paymentCloseFailed: [],
+    invitedEmails: [],
+    inviteFailed: [],
+    acceptedEmails: [],
+    acceptFailed: [],
+    refreshedEmails: [],
+    cancelled: false,
+  };
+
+  try {
+    const motherCountry = familyCarpool.normalizePaymentCountry(mother.paymentCountry || "");
+    const localChildren = childIds.map((id) => s.get(id));
+
+    emitCarpoolEvent({
+      type: "start",
+      action: "run_loop",
+      total: localChildren.length + externalEmails.length,
+      done: 0,
+      message: `开始拼车闭环：母号 ${mother.email} ← ${localChildren.length} 个库内子号${externalEmails.length ? ` + ${externalEmails.length} 个外部邮箱` : ""}`,
+    });
+
+    // Stage 1: 自动关闭需要清理的子号支付资料（默认 ☑ 开启，带母号/付费防误关闸门）
+    const readyChildren = [];
+    if (autoCloseChildPayments) {
+      const needClose = [];
+      for (const ch of localChildren) {
+        const chCountry = familyCarpool.normalizePaymentCountry(ch.paymentCountry || "");
+        const isUniversal = ch.paymentProfileStatus === "no_profile";
+        const isSameCountry = ch.paymentProfileStatus === "has_profile" && motherCountry && chCountry && motherCountry === chCountry;
+        if (isUniversal || isSameCountry) {
+          readyChildren.push(ch);
+        } else {
+          needClose.push(ch);
+        }
+      }
+      if (needClose.length > 0 && !carpoolJobState.cancelled) {
+        emitCarpoolEvent({ type: "stage", stage: 1, message: `阶段 1/4：为 ${needClose.length} 个子号自动关闭已有/待查支付资料…` });
+        await runWithConcurrency(needClose, concurrency, async (ch) => {
+          if (carpoolJobState.cancelled) return;
+          try {
+            const r = await closeSingleChildPaymentGuarded(ch.id, {
+              motherId,
+              autoLogin,
+              isCancelled: () => carpoolJobState.cancelled,
+              onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[清支付] ${msg}` }),
+            });
+            if (r.ok && (r.status === "closed" || r.status === "already_no_profile")) {
+              summary.closedPayments.push(ch.email);
+              readyChildren.push(s.get(ch.id));
+              emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段1] ${ch.email} → ${r.status === "closed" ? "支付资料已关，转万能白卡" : "无支付资料，可直接上车"}` });
+            } else {
+              summary.paymentCloseFailed.push({ email: ch.email, reason: r.reason || r.detail || r.error || r.status || "关闭失败" });
+              emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段1] ${ch.email} 清理失败：${r.reason || r.detail || r.error || r.status}` });
+            }
+            notifyMainRefresh();
+          } catch (err) {
+            summary.paymentCloseFailed.push({ email: ch.email, reason: String(err?.message || err) });
+            emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段1] ${ch.email} 异常：${String(err?.message || err)}` });
+          }
+        });
+      }
+    } else {
+      readyChildren.push(...localChildren);
+    }
+
+    if (carpoolJobState.cancelled) {
+      summary.cancelled = true;
+      emitCarpoolEvent({ type: "done", action: "run_loop", cancelled: true, summary, message: "拼车任务已手动停止。" });
+      return { ok: false, cancelled: true, summary };
+    }
+
+    const emailsToInvite = [...new Set([...readyChildren.map((c) => c.email.toLowerCase()), ...externalEmails])].slice(0, 5);
+    if (emailsToInvite.length === 0) {
+      emitCarpoolEvent({ type: "done", action: "run_loop", summary, message: "没有通过阶段 1 的可邀请子号，流程已结束。" });
+      return { ok: false, summary, error: "所有子号在支付资料清理阶段均未通过。" };
+    }
+
+    // Stage 2: 母号建家 + 开家庭共享 + 单会话批量发出全部邀请
+    emitCarpoolEvent({ type: "stage", stage: 2, message: `阶段 2/4：母号 ${mother.email} 建家/共享并一次性邀请 ${emailsToInvite.length} 位成员…` });
+    const motherCtx = await prepareOffscreenProbeContext(motherId);
+    const runMotherInvite = () => familyCarpool.setupMotherAndInvite({
+      browser,
+      profileDir: motherCtx.profileDir,
+      account: motherCtx.account,
+      bridgeProxyUrl: motherCtx.bridgeProxyUrl,
+      chromePath: motherCtx.probeChromePath,
+      edgePath: motherCtx.probeEdgePath,
+      bravePath: motherCtx.probeBravePath,
+      shardxBinaryPath: motherCtx.probeShardxPath,
+      invitees: emailsToInvite,
+      ensureSharing: autoSetupMother,
+      onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2 · 母号] ${step}` }),
+    });
+    let motherRes = await runMotherInvite();
+    if (motherRes.status === "need_login" && autoLogin) {
+      const login = await ensureOffscreenSignedIn(motherId, {
+        autoLogin,
+        isCancelled: () => carpoolJobState.cancelled,
+        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
+      });
+      if (login.ok) motherRes = await runMotherInvite();
+    }
+
+    const famGroupId = mother.familyGroupId || motherRes.familyGroupId || `fam-${mother.id.slice(0, 8)}`;
+    const famGroupName = mother.familyGroupName || `${mother.email.split("@")[0].slice(0, 14)} · Ultra`;
+    if (motherRes.ok) {
+      const mPatch = {
+        checkedOn: localDateIso(),
+        familyCheckedAt: new Date().toISOString(),
+        familyGroupId: famGroupId,
+        familyGroupName: famGroupName,
+        familyRole: "manager",
+      };
+      if (Number.isInteger(motherRes.remainingSlots) && motherRes.remainingSlots >= 0) mPatch.familyRemainingSlots = motherRes.remainingSlots;
+      if (motherRes.sharingEnabled && motherRes.sharingEnabled !== "unknown") mPatch.familySharingEnabled = motherRes.sharingEnabled;
+      syncAccountCheckMetadata(motherId, mPatch);
+      notifyMainRefresh();
+    }
+
+    if (!motherRes.ok) {
+      emitCarpoolEvent({ type: "done", action: "run_loop", summary, message: `母号发邀请失败：${motherRes.reason || motherRes.error || "请检查母号登录态或家庭组资格"}` });
+      return { ok: false, summary, motherResult: motherRes };
+    }
+
+    const invitedSet = new Set([
+      ...(motherRes.invitedEmails || []),
+      ...(motherRes.skippedAlready || []),
+    ].map((e) => String(e || "").toLowerCase()));
+    if (invitedSet.size === 0 && motherRes.ok) {
+      for (const e of emailsToInvite) invitedSet.add(e);
+    }
+    summary.invitedEmails = [...invitedSet];
+    emitCarpoolEvent({ type: "log", level: "ok", email: mother.email, message: `[阶段2] 母号已发出邀请：${summary.invitedEmails.length} 个（剩 ${motherRes.remainingSlots ?? "?"} 位）` });
+
+    // Stage 3: 子号并发静默登录 + 直达接受家庭组邀请（免翻邮件）
+    const acceptedLocalChildren = [];
+    if (autoAcceptChildren && !carpoolJobState.cancelled) {
+      const toAccept = readyChildren.filter((c) => invitedSet.has(c.email.toLowerCase()));
+      if (toAccept.length > 0) {
+        emitCarpoolEvent({ type: "stage", stage: 3, message: `阶段 3/4：${toAccept.length} 个库内子号直达接受邀请（并发 ${concurrency}）…` });
+        await runWithConcurrency(toAccept, concurrency, async (ch) => {
+          if (carpoolJobState.cancelled) return;
+          try {
+            const cCtx = await prepareOffscreenProbeContext(ch.id);
+            const runAccept = () => familyCarpool.acceptFamilyInviteForChild({
+              browser,
+              profileDir: cCtx.profileDir,
+              account: cCtx.account,
+              bridgeProxyUrl: cCtx.bridgeProxyUrl,
+              chromePath: cCtx.probeChromePath,
+              edgePath: cCtx.probeEdgePath,
+              bravePath: cCtx.probeBravePath,
+              shardxBinaryPath: cCtx.probeShardxPath,
+              onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3 · ${ch.email}] ${step}` }),
+            });
+            let accRes = await runAccept();
+            if (accRes.status === "need_login" && autoLogin) {
+              const login = await ensureOffscreenSignedIn(ch.id, {
+                autoLogin,
+                isCancelled: () => carpoolJobState.cancelled,
+                onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
+              });
+              if (login.ok) accRes = await runAccept();
+            }
+            if (accRes.ok) {
+              summary.acceptedEmails.push(ch.email);
+              acceptedLocalChildren.push(ch);
+              const cPatch = {
+                checkedOn: localDateIso(),
+                familyGroupId: famGroupId,
+                familyGroupName: famGroupName,
+                familyRole: "member",
+                familyCheckedAt: new Date().toISOString(),
+              };
+              if (targetGroup) cPatch.accountGroup = targetGroup;
+              syncAccountCheckMetadata(ch.id, cPatch);
+              emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段3] ${ch.email} 已成功入组！` });
+              notifyMainRefresh();
+            } else {
+              summary.acceptFailed.push({ email: ch.email, reason: accRes.reason || accRes.error || accRes.status || "接受邀请失败" });
+              emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段3] ${ch.email} 入组失败：${accRes.reason || accRes.error || accRes.status}` });
+            }
+          } catch (err) {
+            summary.acceptFailed.push({ email: ch.email, reason: String(err?.message || err) });
+            emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段3] ${ch.email} 异常：${String(err?.message || err)}` });
+          }
+        });
+      }
+    }
+
+    // Stage 4: 子号自动重刷反重力套餐 Free → Google AI Ultra
+    if (autoRefreshTier && acceptedLocalChildren.length > 0 && !carpoolJobState.cancelled) {
+      emitCarpoolEvent({ type: "stage", stage: 4, message: `阶段 4/4：正在为 ${acceptedLocalChildren.length} 个入组子号刷新反重力套餐（Free → Ultra）…` });
+      for (const ch of acceptedLocalChildren) {
+        if (carpoolJobState.cancelled) break;
+        const hasRt = Boolean(getVault().get(ch.id)?.refreshToken);
+        if (!hasRt) {
+          emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 尚未保存 RT，跳过套餐刷新` });
+          continue;
+        }
+        try {
+          const chk = await rtCheck({ accountId: ch.id, livePing: false });
+          summary.refreshedEmails.push({ email: ch.email, tier: chk?.tierLabel || "" });
+          emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段4] ${ch.email} 套餐已刷新 → ${chk?.tierLabel || chk?.checkStatus || "已检测"}` });
+          notifyMainRefresh();
+        } catch (err) {
+          emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 刷新失败：${String(err?.message || err)}` });
+        }
+      }
+    }
+
+    summary.cancelled = carpoolJobState.cancelled;
+    emitCarpoolEvent({
+      type: "done",
+      action: "run_loop",
+      cancelled: summary.cancelled,
+      summary,
+      message: `拼车闭环完成：清支付 ${summary.closedPayments.length} · 发邀请 ${summary.invitedEmails.length} · 已入组 ${summary.acceptedEmails.length} · 刷套餐 ${summary.refreshedEmails.length}`,
+    });
+    floating?.pushState();
+    return { ok: true, summary };
+  } finally {
+    carpoolJobState = { running: false, cancelled: false, action: "" };
+  }
+}
+
+async function handleCarpoolStop() {
+  carpoolJobState.cancelled = true;
+  return { ok: true, cancelled: true };
+}
+
+function applyCreditsProbePatch(accountId, res) {
+  if (!res) return;
+  const nowIso = new Date().toISOString();
+  const patch = {};
+  if (res.flow?.ok) {
+    patch.flowCredits = res.flow.remaining ?? res.flow.credits ?? -1;
+    patch.flowTotalCredits = res.flow.total ?? res.flow.totalCredits ?? -1;
+    patch.flowResetAt = res.flow.resetAt || "";
+    patch.flowTier = res.flow.tier || "";
+    patch.flowCheckedAt = nowIso;
+  }
+  if (res.colab?.ok) {
+    patch.colabCcu = res.colab.ccu;
+    patch.colabTier = res.colab.tier || "";
+    patch.colabEligibleGpus = Array.isArray(res.colab.eligibleGpus) ? res.colab.eligibleGpus : [];
+    patch.colabCheckedAt = nowIso;
+  }
+  if (Object.keys(patch).length > 0) {
+    patch.checkedOn = localDateIso();
+    syncAccountCheckMetadata(accountId, patch);
+  }
+}
+
+async function handleCreditsProbeAccount(args) {
+  const accountId = String(args?.accountId || "").trim();
+  if (!accountId) throw new Error("缺少账号标识。");
+  const includeFlow = args?.includeFlow !== false;
+  const includeColab = args?.includeColab !== false;
+  const autoLogin = args?.autoLogin !== false;
+  const ctx = await prepareOffscreenProbeContext(accountId);
+  const runProbe = () => creditsProbe.probeFlowAndColab({
+    browser,
+    profileDir: ctx.profileDir,
+    account: ctx.account,
+    bridgeProxyUrl: ctx.bridgeProxyUrl,
+    chromePath: ctx.probeChromePath,
+    edgePath: ctx.probeEdgePath,
+    bravePath: ctx.probeBravePath,
+    shardxBinaryPath: ctx.probeShardxPath,
+    probeFlow: includeFlow,
+    probeColab: includeColab,
+  });
+  let res = await runProbe();
+  if (!res.signedIn && autoLogin) {
+    const login = await ensureOffscreenSignedIn(accountId, { autoLogin });
+    if (login.ok) res = await runProbe();
+  }
+  applyCreditsProbePatch(accountId, res);
+  notifyMainRefresh();
+  floating?.pushState();
+  return { accountId, email: ctx.account.email, ...res };
+}
+
+async function handleCreditsProbeBatch(args) {
+  if (creditsJobState.running) throw new Error("已有 Flow / Colab 积分批量探测任务正在运行。");
+  const s = getStore();
+  const ids = [...new Set((Array.isArray(args?.accountIds) ? args.accountIds : []).map((x) => String(x || "").trim()).filter(Boolean))];
+  if (ids.length === 0) throw new Error("没有需要探测的账号。");
+  const includeFlow = args?.includeFlow !== false;
+  const includeColab = args?.includeColab !== false;
+  const autoLogin = args?.autoLogin !== false;
+  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+
+  creditsJobState = { running: true, cancelled: false };
+  let done = 0;
+  let okCount = 0;
+  let failCount = 0;
+  emitCreditsEvent({ type: "start", total: ids.length, done: 0, message: `开始批量测 ${ids.length} 个账号的 Flow / Colab 积分…` });
+
+  try {
+    const results = await runWithConcurrency(ids, concurrency, async (accountId) => {
+      if (creditsJobState.cancelled) return { accountId, skipped: true, cancelled: true };
+      const acc = s.list().find((a) => a.id === accountId);
+      const email = acc?.email || accountId;
+      try {
+        const ctx = await prepareOffscreenProbeContext(accountId);
+        const runProbe = () => creditsProbe.probeFlowAndColab({
+          browser,
+          profileDir: ctx.profileDir,
+          account: ctx.account,
+          bridgeProxyUrl: ctx.bridgeProxyUrl,
+          chromePath: ctx.probeChromePath,
+          edgePath: ctx.probeEdgePath,
+          bravePath: ctx.probeBravePath,
+          shardxBinaryPath: ctx.probeShardxPath,
+          probeFlow: includeFlow,
+          probeColab: includeColab,
+        });
+        let res = await runProbe();
+        if (!res.signedIn && autoLogin && !creditsJobState.cancelled) {
+          const login = await ensureOffscreenSignedIn(accountId, {
+            autoLogin,
+            isCancelled: () => creditsJobState.cancelled,
+          });
+          if (login.ok) res = await runProbe();
+        }
+        applyCreditsProbePatch(accountId, res);
+        done += 1;
+        const ok = Boolean(res.flow?.ok || res.colab?.ok);
+        if (ok) okCount += 1;
+        else failCount += 1;
+        const parts = [];
+        if (res.flow?.ok) parts.push(`Flow ${res.flow.remaining}${res.flow.total > 0 ? "/" + res.flow.total : ""}`);
+        if (res.colab?.ok) parts.push(`Colab ${res.colab.ccu} CCU (${res.colab.tier || "Free"})`);
+        emitCreditsEvent({
+          type: "progress",
+          total: ids.length,
+          done,
+          okCount,
+          failCount,
+          email,
+          ok,
+          message: ok ? `${email} → ${parts.join(" · ")}` : `${email} → ${res.signedIn ? "读取失败" : "未登录"}`,
+        });
+        notifyMainRefresh();
+        return { accountId, email, ...res };
+      } catch (err) {
+        done += 1;
+        failCount += 1;
+        emitCreditsEvent({
+          type: "progress",
+          total: ids.length,
+          done,
+          okCount,
+          failCount,
+          email,
+          ok: false,
+          message: `${email} → ${String(err?.message || err)}`,
+        });
+        return { accountId, email, ok: false, error: String(err?.message || err) };
+      }
+    });
+    const cancelled = creditsJobState.cancelled;
+    emitCreditsEvent({
+      type: "done",
+      total: ids.length,
+      done,
+      okCount,
+      failCount,
+      cancelled,
+      message: cancelled ? `已手动停止（完成 ${done}/${ids.length}）` : `积分探测完成：成功 ${okCount}，失败 ${failCount}`,
+    });
+    floating?.pushState();
+    return { ok: true, total: ids.length, done, okCount, failCount, cancelled, results };
+  } finally {
+    creditsJobState = { running: false, cancelled: false };
+  }
+}
+
+async function handleCreditsProbeStop() {
+  creditsJobState.cancelled = true;
+  return { ok: true, cancelled: true };
+}
+
+async function handleProxyFailoverPreview(args) {
+  const s = getStore();
+  const accounts = s.list();
+  const poolHandle = getProxyPool();
+  const testLive = args?.testLive !== false;
+  const deadProxyIds = [];
+
+  if (testLive) {
+    const boundProxyIds = [...new Set(
+      accounts
+        .filter((a) => a.networkMode === "proxy" && a.proxyId)
+        .map((a) => a.proxyId),
+    )];
+    await runWithConcurrency(boundProxyIds, 6, async (proxyId) => {
+      try {
+        const res = await handleProxyPoolTest({ id: proxyId });
+        if (!res?.item?.lastOk) deadProxyIds.push(proxyId);
+      } catch {
+        deadProxyIds.push(proxyId);
+      }
+    });
+  } else {
+    for (const item of poolHandle.list().items) {
+      if (item.lastOk === false) deadProxyIds.push(item.id);
+    }
+  }
+
+  const pool = poolHandle.list().items;
+  const usedHosts = poolHandle.getAgyUsedHostMap();
+  const plan = waveAMod.planProxyFailover({
+    accounts,
+    pool,
+    usedHosts,
+    deadProxyIds,
+    options: {
+      includeDead: args?.includeDead !== false,
+      includeAgyConflict: Boolean(args?.includeAgyConflict),
+      preferSameRegion: args?.preferSameRegion !== false,
+      avoidAgyUsed: args?.avoidAgyUsed !== false,
+      accountIds: Array.isArray(args?.accountIds) ? args.accountIds : [],
+    },
+  });
+  return {
+    ...plan,
+    testedLive: testLive,
+    deadProxyCount: deadProxyIds.length,
+    poolItems: pool,
+  };
+}
+
+async function handleProxyFailoverApply(args) {
+  const replacements = Array.isArray(args?.replacements) ? args.replacements : [];
+  if (replacements.length === 0) throw new Error("没有可执行的故障转移替换项。");
+  const s = getStore();
+  const poolHandle = getProxyPool();
+  let appliedCount = 0;
+  const errors = [];
+  for (const item of replacements) {
+    const accountId = String(item?.accountId || "").trim();
+    const newProxyId = String(item?.newProxyId || "").trim();
+    if (!accountId || !newProxyId) continue;
+    try {
+      const entry = poolHandle.getSecret(newProxyId);
+      if (!entry) throw new Error("目标代理不存在");
+      const label = entry.name && entry.name !== entry.maskedUrl
+        ? `${entry.name} (${entry.maskedUrl})`
+        : entry.maskedUrl;
+      const patch = {
+        networkMode: "proxy",
+        proxyId: newProxyId,
+        proxyLabel: label,
+      };
+      if (entry.exitRegion) patch.exitRegion = entry.exitRegion;
+      syncAccountCheckMetadata(accountId, patch);
+      appliedCount += 1;
+    } catch (err) {
+      errors.push({ accountId, error: String(err?.message || err) });
+    }
+  }
+  notifyMainRefresh();
+  floating?.pushState();
+  return { ok: true, appliedCount, errors };
+}
+
 // ---------------------------------------------------------------- IPC 分发
 
 const handlers = {
@@ -4645,54 +5545,97 @@ const handlers = {
       extensions: verifyMod.listInstalledExtensions(getStore().directory, getSettingsStore().get().customQrExtensionDir || ""),
     };
   },
-  default_chrome_status: async () => getCachedDefaultChromeStatus(true),
+  default_chrome_status: async (args) => {
+    const kind = String(args?.browserKind || "").trim().toLowerCase();
+    if (kind && ["chrome", "edge", "brave"].includes(kind)) {
+      return getDefaultChrome(kind).getStatus();
+    }
+    return getCachedDefaultChromeStatus(true);
+  },
   default_chrome_activate: async (args) => {
     const accountId = String(args?.accountId || "").trim();
     if (!accountId) throw new Error("缺少账号标识。");
+    const browserKind = String(args?.browserKind || "").trim().toLowerCase();
     const account = getStore().get(accountId);
     const sourceProfileDir = accountProfileDir(account);
     if (browser.isProfileRunning(sourceProfileDir)) {
-      throw new Error(`账号 ${account.email} 的独立浏览器窗口正在运行，请先关闭该窗口再设为默认 Chrome 数据。`);
+      throw new Error(`账号 ${account.email} 的独立浏览器窗口正在运行，请先关闭该窗口再设为默认浏览器数据。`);
     }
-    const res = getDefaultChrome().activateAccount({
+    const res = getDefaultChrome(browserKind).activateAccount({
       account,
       sourceProfileDir,
       writeBackPrevious: Boolean(args?.writeBackPrevious),
       forceClose: Boolean(args?.forceClose),
     });
     invalidateEnvCache("defaultChrome");
-    if (window && !window.isDestroyed()) {
-      try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
-    }
+    notifyMainRefresh();
     return res;
   },
   default_chrome_restore: async (args) => {
-    const res = getDefaultChrome().restoreOriginal({
+    const browserKind = String(args?.browserKind || "").trim().toLowerCase();
+    const res = getDefaultChrome(browserKind).restoreOriginal({
       writeBackCurrent: Boolean(args?.writeBackCurrent),
       forceClose: Boolean(args?.forceClose),
     });
     invalidateEnvCache("defaultChrome");
-    if (window && !window.isDestroyed()) {
-      try { window.webContents.send("account-workspace:refresh"); } catch { /* ignore */ }
-    }
+    notifyMainRefresh();
     return res;
   },
   default_chrome_open_verify: async (args) => {
-    const customChrome = getSettingsStore().get().chromePath || "";
-    const chromeExe = browser.findChrome(customChrome);
-    if (!chromeExe) {
-      throw new Error("未找到本机 Google Chrome 安装路径，请在全局设置里配置 Chrome 路径。");
+    const cfg = getSettingsStore().get();
+    const browserKind = ["chrome", "edge", "brave"].includes(String(args?.browserKind || "").trim().toLowerCase())
+      ? String(args.browserKind).trim().toLowerCase()
+      : (cfg.defaultBrowserTarget || "chrome");
+    const exePath = browser.findBrowserBinary(browserKind, {
+      chromePath: cfg.chromePath || "",
+      edgePath: cfg.edgePath || "",
+      bravePath: cfg.bravePath || "",
+    });
+    if (!exePath) {
+      throw new Error(`未找到本机 ${browserKind} 安装路径，请在全局设置里配置路径。`);
     }
     const targetUrl = String(args?.url || "https://myaccount.google.com/").trim() || "https://myaccount.google.com/";
     const { spawn } = require("node:child_process");
-    const child = spawn(chromeExe, [targetUrl], {
+    const child = spawn(exePath, [targetUrl], {
       detached: true,
       stdio: "ignore",
       windowsHide: false,
     });
     child.unref();
-    return { ok: true, chromeExe, url: targetUrl, pid: child.pid || 0 };
+    return { ok: true, chromeExe: exePath, browserKind, url: targetUrl, pid: child.pid || 0 };
   },
+  browsers_detect: async () => {
+    const cfg = getSettingsStore().get();
+    return {
+      installed: browser.detectInstalledBrowsers({
+        chromePath: cfg.chromePath || "",
+        edgePath: cfg.edgePath || "",
+        bravePath: cfg.bravePath || "",
+        shardxPath: getShardXRuntime(false).binaryPath || "",
+      }),
+      defaultTarget: cfg.defaultBrowserTarget || "chrome",
+      statuses: {
+        chrome: getDefaultChrome("chrome").getStatus(),
+        edge: getDefaultChrome("edge").getStatus(),
+        brave: getDefaultChrome("brave").getStatus(),
+      },
+    };
+  },
+  windows_tile: async (args) => windowTiler.tileRunningBrowserWindows({
+    profilesRoot: getStore().profilesRoot(),
+    action: String(args?.action || "tile"),
+    gap: args?.gap ?? 6,
+  }),
+  proxy_failover_preview: handleProxyFailoverPreview,
+  proxy_failover_apply: handleProxyFailoverApply,
+  carpool_probe_payments: handleCarpoolProbePayments,
+  carpool_setup_mother: handleCarpoolSetupMother,
+  carpool_close_child_payments: handleCarpoolCloseChildPayments,
+  carpool_run_loop: handleCarpoolRunLoop,
+  carpool_stop: handleCarpoolStop,
+  credits_probe_account: handleCreditsProbeAccount,
+  credits_probe_batch: handleCreditsProbeBatch,
+  credits_probe_stop: handleCreditsProbeStop,
   open_system_default_apps: async () => {
     if (process.platform === "win32") {
       await shell.openExternal("ms-settings:defaultapps");
@@ -5359,8 +6302,9 @@ if (!oneInstance) {
         if (!acc) return s.profileDirectory(id);
         const primary = accountProfileDir(acc);
         if (browser.isProfileRunning(primary)) return primary;
-        const alt = s.profileDirectory(acc.id, acc.browserEngine === "shardx" ? "chrome" : "shardx");
-        if (browser.isProfileRunning(alt)) return alt;
+        for (const dir of allProfileDirsFor(acc.id)) {
+          if (dir !== primary && browser.isProfileRunning(dir)) return dir;
+        }
         return primary;
       },
       onStatus: (payload) => {

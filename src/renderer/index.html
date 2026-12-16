@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.12.5</span>
+            <span class="ver-pill" id="app-ver-pill">v0.13.0</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -64,6 +64,13 @@
                 <span>已封号</span>
               </span>
               <span id="banned-count" class="nav-count">0</span>
+            </button>
+            <button type="button" class="nav-item nav-item-workbench" data-view="family_workbench" id="nav-family-workbench" title="家庭组拼车与支付清理工作台：按支付资料匹配母号与子号，全自动清支付、建家、拉人入组与套餐刷新">
+              <span class="nav-label">
+                <svg class="ic nav-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>家庭组工作台</span>
+              </span>
+              <span id="carpool-revitalizable-count" class="nav-count">0</span>
             </button>
           </div>
 
@@ -246,6 +253,10 @@
                   <span class="di-ic is-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
                   <span class="di-body"><span class="di-title">离线扫描卡点</span><span class="di-sub">零网络扫描本地历史标记卡点</span></span>
                 </button>
+                <button type="button" class="dropdown-item has-ic dd-span-2" id="batch-credits-button" role="menuitem">
+                  <span class="di-ic is-violet" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
+                  <span class="di-body"><span class="di-title">批量测 Flow / Colab 积分</span><span class="di-sub">单会话并发探测 Google Flow 视频积分与 Colab GPU 算力 (CCU)</span></span>
+                </button>
               </div>
               <div class="dd-sec-label">维护与清理</div>
               <div class="dd-grid-2">
@@ -257,9 +268,13 @@
                   <span class="di-ic is-rose" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg></span>
                   <span class="di-body"><span class="di-title">批量关闭付款资料</span><span class="di-sub">自动重验并关闭 Google 付款资料</span></span>
                 </button>
-                <button type="button" class="dropdown-item has-ic dd-span-2" id="batch-reclaim-proxy-btn" role="menuitem">
+                <button type="button" class="dropdown-item has-ic" id="batch-reclaim-proxy-btn" role="menuitem">
                   <span class="di-ic is-emerald" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
-                  <span class="di-body"><span class="di-title">一键回收 / 解绑代理</span><span class="di-sub">按已封号、已出售、无周额度等条件预览并批量释放代理 IP</span></span>
+                  <span class="di-body"><span class="di-title">一键回收 / 解绑代理</span><span class="di-sub">按封号、已出售、无周额释放 IP</span></span>
+                </button>
+                <button type="button" class="dropdown-item has-ic" id="batch-failover-proxy-btn" role="menuitem">
+                  <span class="di-ic is-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+                  <span class="di-body"><span class="di-title">代理一键故障转移</span><span class="di-sub">失联/冲突 IP 自动换同国低负载节点</span></span>
                 </button>
               </div>
             </div>
@@ -324,6 +339,7 @@
         </div>
       </header>
 
+      <div id="accounts-workspace-pane" class="workspace-pane">
       <!-- 四色 Bento 拼块指标概览条（纯浅/纯深独立配色 · 彩条 + 实心图标 + 柔彩卡面） -->
       <section class="bento-strip" aria-label="工作台核心指标">
         <div class="bento-card" data-kpi-view="all" data-kpi-tone="k1" role="button" tabindex="0" title="查看全部账号">
@@ -368,7 +384,10 @@
           </div>
           <div class="bc-main">
             <strong class="bc-val" id="kpi-running">0</strong>
-            <span class="bc-meta" id="kpi-engine-sub">独立隔离环境</span>
+            <div class="bc-sub-actions">
+              <span class="bc-meta" id="kpi-engine-sub">独立隔离环境</span>
+              <button type="button" class="bc-tile-pill" id="kpi-tile-windows-btn" title="智能网格平铺所有已打开的独立浏览器窗口">⊞ 平铺</button>
+            </div>
           </div>
         </div>
         <div class="bento-card" data-kpi-view="review" data-kpi-tone="k4" role="button" tabindex="0" title="查看待核对 / 待验证账号">
@@ -394,6 +413,11 @@
           <span id="dcb-sub" class="cell-secondary">原系统默认 Chrome 数据已安全原子备份，随时可 100% 无损恢复。</span>
         </div>
         <div class="dcb-actions">
+          <select id="dcb-target-browser" class="dcb-browser-select" aria-label="默认浏览器热切目标" title="切换默认浏览器热切目标（Chrome / Edge / Brave）">
+            <option value="chrome">Chrome</option>
+            <option value="edge">Edge</option>
+            <option value="brave">Brave</option>
+          </select>
           <button type="button" class="mini-btn" id="dcb-set-default-app" hidden>设为系统默认应用</button>
           <button type="button" class="mini-btn" id="dcb-open-verify">打开 Chrome 验证</button>
           <button type="button" class="mini-btn" id="dcb-restore-writeback">写回并恢复原默认 Chrome</button>
@@ -501,6 +525,16 @@
                     <span>标签</span>
                     <select id="tag-filter" aria-label="按标签筛选"><option value="">全部标签</option></select>
                   </label>
+                  <label class="fp-field">
+                    <span>Flow / Colab 积分</span>
+                    <select id="credits-filter" aria-label="按 Flow 或 Colab 积分筛选">
+                      <option value="">全部积分状态</option>
+                      <option value="flow_has">有 Flow 积分 (&gt;0)</option>
+                      <option value="colab_has">有 Colab 算力 (&gt;0 CCU)</option>
+                      <option value="checked">已探测积分</option>
+                      <option value="unchecked">积分未探测</option>
+                    </select>
+                  </label>
                 </div>
                 <label class="fp-check-row" title="仅显示已填写备注的账号">
                   <input type="checkbox" id="notes-only-filter">
@@ -520,6 +554,8 @@
               <option value="expiry_soon">最早到期</option>
               <option value="quota_low">额度从低到高</option>
               <option value="quota_high">额度从高到低</option>
+              <option value="flow_high">Flow 积分从高到低</option>
+              <option value="colab_high">Colab 算力从高到低</option>
             </select>
 
             <button type="button" class="tool-btn family-toggle-btn" id="family-view-toggle" title="按 Google 家庭组折叠分组展示，支持手动调 1–6 号组位">
@@ -556,6 +592,15 @@
                 </div>
                 <div class="dropdown-sep" role="separator"></div>
                 <div class="vo-section">
+                  <div class="vo-label">隔离窗口平铺（Wave B）</div>
+                  <div class="vo-row vo-row-3">
+                    <button type="button" class="mini-btn" id="view-tile-windows-btn" title="智能网格平铺所有工作台独立浏览器窗口">⊞ 平铺</button>
+                    <button type="button" class="mini-btn" id="view-front-windows-btn" title="将所有已开独立窗口提到最前">置前</button>
+                    <button type="button" class="mini-btn" id="view-min-windows-btn" title="最小化全部已开独立窗口">最小化</button>
+                  </div>
+                </div>
+                <div class="dropdown-sep" role="separator"></div>
+                <div class="vo-section">
                   <div class="vo-label">表格显示</div>
                   <div class="vo-row">
                     <button type="button" class="mini-btn" id="density-toggle-btn" title="切换舒适 / 紧凑行距">紧凑视图</button>
@@ -564,6 +609,7 @@
                   <div id="column-toggle-menu" class="vo-col-list">
                     <label class="col-toggle-item"><input type="checkbox" data-col-key="proxy" checked><span>显示「代理出口」列</span></label>
                     <label class="col-toggle-item"><input type="checkbox" data-col-key="quota" checked><span>显示「反重力额度」列</span></label>
+                    <label class="col-toggle-item"><input type="checkbox" id="toggle-credits-badges" checked><span>显示 Flow / Colab 积分徽标</span></label>
                   </div>
                 </div>
               </div>
@@ -626,6 +672,181 @@
           <h2 id="empty-title"></h2>
           <p id="empty-detail"></p>
           <button type="button" class="button primary" id="empty-action"></button>
+        </div>
+      </section>
+      </div>
+
+      <!-- v0.13.0 全屏家庭组拼车与支付清理工作台（左侧导航直达） -->
+      <section id="family-workbench-view" class="family-workbench" hidden aria-label="家庭组拼车工作台">
+        <div class="fw-kpi-grid">
+          <div class="bento-card fw-kpi-card" data-kpi-tone="k1">
+            <div class="bc-top">
+              <span class="bc-title-wrap">
+                <span class="bc-icon" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
+                <span>可盘活 Ultra 母号</span>
+              </span>
+              <span class="bc-meta bc-chip" id="fw-kpi-mothers-chip">被封优先</span>
+            </div>
+            <div class="bc-main">
+              <strong class="bc-val" id="fw-kpi-mothers">0</strong>
+              <span class="bc-meta" id="fw-kpi-mothers-sub">全部 Ultra 0 · 已知空位 0</span>
+            </div>
+          </div>
+          <div class="bento-card fw-kpi-card" data-kpi-tone="k2">
+            <div class="bc-top">
+              <span class="bc-title-wrap">
+                <span class="bc-icon" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                <span>待上车可用普号</span>
+              </span>
+              <span class="bc-meta bc-chip is-ok" id="fw-kpi-ready-chip">无资料万能</span>
+            </div>
+            <div class="bc-main">
+              <strong class="bc-val" id="fw-kpi-ready-children">0</strong>
+              <span class="bc-meta" id="fw-kpi-ready-sub">无支付资料 0 · 需关支付 0 · 待查 0</span>
+            </div>
+          </div>
+          <div class="bento-card fw-kpi-card" data-kpi-tone="k3">
+            <div class="bc-top">
+              <span class="bc-title-wrap">
+                <span class="bc-icon" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg></span>
+                <span>已入组家庭成员</span>
+              </span>
+              <span class="bc-meta bc-chip" id="fw-kpi-members-chip">家庭组子号</span>
+            </div>
+            <div class="bc-main">
+              <strong class="bc-val" id="fw-kpi-members">0</strong>
+              <span class="bc-meta" id="fw-kpi-members-sub">已继承 Ultra 0 · 待刷新 0</span>
+            </div>
+          </div>
+          <div class="bento-card fw-kpi-card is-clickable" id="fw-probe-all-pay-card" data-kpi-tone="k4" role="button" tabindex="0" title="点击一键批量探测未查账号的 Google 支付资料与家庭状态">
+            <div class="bc-top">
+              <span class="bc-title-wrap">
+                <span class="bc-icon" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg></span>
+                <span>支付资料待查 / 待清</span>
+              </span>
+              <span class="bc-meta bc-chip">点击批查</span>
+            </div>
+            <div class="bc-main">
+              <strong class="bc-val" id="fw-kpi-pending-pay">0</strong>
+              <span class="bc-meta" id="fw-kpi-pending-sub">仅查支付资料，与关联地区无关</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="fw-panes">
+          <!-- 左栏：选择母号（Ultra 车头） -->
+          <div class="fw-pane fw-pane-left">
+            <div class="fw-pane-head">
+              <div class="fw-step-title">
+                <span class="fw-step-num">1</span>
+                <div>
+                  <h2>选择母号（Ultra 车头）</h2>
+                  <p class="fw-pane-sub">按可拉空位与支付国家置顶；无支付资料的子号可直进任何国家车头</p>
+                </div>
+              </div>
+            </div>
+            <div class="fw-filter-row">
+              <div class="fw-tabs" id="fw-mother-tabs" role="tablist">
+                <button type="button" class="fw-tab is-active" data-fw-mtab="banned_ultra">被封 Ultra <span id="fw-mtab-banned-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-mtab="all_ultra">全部 Ultra <span id="fw-mtab-ultra-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-mtab="all">全部账号 <span id="fw-mtab-all-cnt">0</span></button>
+              </div>
+              <div class="fw-sub-filters">
+                <input type="search" id="fw-mother-search" class="fw-search-input" placeholder="搜母号邮箱 / 备注…">
+                <select id="fw-mother-country" class="fw-mini-select" aria-label="按支付国家筛选母号"><option value="">全部支付国</option></select>
+                <select id="fw-mother-group" class="fw-mini-select" aria-label="按分组筛选母号"><option value="">全部分组</option></select>
+              </div>
+            </div>
+            <div class="fw-list-scroll" id="fw-mother-list"></div>
+            <div class="fw-pane-foot">
+              <button type="button" class="button" id="fw-setup-mother-btn" disabled title="自动打开家庭组页面建家并开启 Google AI Ultra 家庭共享">一键建家并开共享</button>
+              <button type="button" class="button" id="fw-probe-mother-btn" disabled title="单会话读取该母号的 Google 支付国家、剩余空位与共享状态">查支付与家庭态</button>
+              <button type="button" class="button" id="fw-open-mother-btn" disabled title="前台打开该母号的隔离浏览器">打开浏览器</button>
+            </div>
+          </div>
+
+          <!-- 右栏：选择子号 · 支付清理与全自动闭环 -->
+          <div class="fw-pane fw-pane-right">
+            <div class="fw-pane-head fw-pane-head-split">
+              <div class="fw-step-title">
+                <span class="fw-step-num">2</span>
+                <div>
+                  <h2 id="fw-right-title">选择子号 · 支付清理与全自动闭环</h2>
+                  <p class="fw-pane-sub" id="fw-right-sub">请先在左侧选择一个 Ultra 母号作为车头</p>
+                </div>
+              </div>
+              <div class="fw-slot-controls">
+                <span class="fw-slot-pill" id="fw-slot-badge">已选 0 / 5 位</span>
+                <button type="button" class="mini-btn" id="fw-autofill-slots-btn" disabled title="优先勾选无支付资料万能白卡和同支付国子号，一键填满剩余空位">一键填满空位</button>
+              </div>
+            </div>
+            <div class="fw-filter-row">
+              <div class="fw-tabs" id="fw-child-tabs" role="tablist">
+                <button type="button" class="fw-tab is-active" data-fw-ctab="direct">可直接上车 <span id="fw-ctab-direct-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-ctab="needs_close">需关支付资料 <span id="fw-ctab-close-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-ctab="needs_probe">待查支付资料 <span id="fw-ctab-probe-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-ctab="all">全部自选 <span id="fw-ctab-all-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-ctab="members">成员与待确认 <span id="fw-ctab-mem-cnt">0</span></button>
+              </div>
+              <div class="fw-sub-filters">
+                <input type="search" id="fw-child-search" class="fw-search-input" placeholder="搜子号邮箱 / 分组…">
+                <select id="fw-child-group" class="fw-mini-select" aria-label="按分组筛选子号"><option value="">全部分组</option></select>
+                <button type="button" class="mini-btn" id="fw-probe-tab-btn" title="批量探测当前标签下前 20 个未查子号的支付资料状态">批查本页支付</button>
+              </div>
+            </div>
+            <div class="fw-list-scroll" id="fw-child-list"></div>
+            <div class="fw-loop-footer">
+              <input type="text" id="fw-external-emails" class="fw-ext-input" placeholder="选填：额外邀请外部 Gmail（逗号或空格分隔；自动关支付与自动确认入组仅对库内子号生效）" autocomplete="off">
+              <div class="fw-loop-checks">
+                <label class="fw-check-item" title="默认开启：入组前自动为已有支付资料的子号过 2FA/密码重验并关闭支付资料；后端硬保护绝不关闭母号或付费 Ultra/Pro 号">
+                  <input type="checkbox" id="fw-opt-close-pay" checked>
+                  <span>子号已有支付资料自动先关闭</span>
+                </label>
+                <label class="fw-check-item">
+                  <input type="checkbox" id="fw-opt-setup-mother" checked>
+                  <span>母号自动建家并开共享</span>
+                </label>
+                <label class="fw-check-item">
+                  <input type="checkbox" id="fw-opt-accept" checked>
+                  <span>子号自动登录直达接受邀请</span>
+                </label>
+                <label class="fw-check-item">
+                  <input type="checkbox" id="fw-opt-refresh" checked>
+                  <span>入组后自动刷新套餐 (Free → Ultra)</span>
+                </label>
+              </div>
+              <div class="fw-loop-actions">
+                <div class="fw-loop-opts-left">
+                  <select id="fw-concurrency" class="fw-mini-select" aria-label="并发数">
+                    <option value="1">并发 1</option>
+                    <option value="2" selected>并发 2（推荐）</option>
+                    <option value="3">并发 3</option>
+                  </select>
+                  <input type="text" id="fw-target-group" class="fw-mini-input" list="custom-group-datalist" placeholder="入组后移入分组（可选）" autocomplete="off">
+                </div>
+                <div class="fw-loop-cta-right">
+                  <button type="button" class="button" id="fw-close-selected-pay-btn" disabled title="不发邀请，仅对已勾选子号批量关闭 Google 支付资料转为万能白卡">仅关所选子号支付资料</button>
+                  <button type="button" class="button danger-outline" id="fw-stop-btn" hidden>停止任务</button>
+                  <button type="button" class="button primary" id="fw-run-loop-btn" disabled>一键拉人全自动闭环</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 实时步骤日志抽屉 -->
+        <div class="fw-log-panel" id="fw-log-panel" hidden>
+          <div class="fw-log-head">
+            <div class="fw-log-head-left">
+              <strong id="fw-progress-text">就绪</strong>
+              <div class="fw-progress-track" aria-hidden="true"><i id="fw-progress-bar"></i></div>
+            </div>
+            <div class="fw-log-head-right">
+              <button type="button" class="mini-btn" id="fw-log-clear-btn">清空日志</button>
+              <button type="button" class="mini-btn" id="fw-log-hide-btn">收起</button>
+            </div>
+          </div>
+          <div class="fw-log-list" id="fw-log-list"></div>
         </div>
       </section>
     </main>
@@ -696,6 +917,7 @@
           <button type="button" class="dropdown-item" id="sel-queue-enqueue" data-ag-only="1" role="menuitem"><span class="di-title">加入自动验证队列</span></button>
           <div class="dropdown-sep" role="separator"></div>
           <button type="button" class="dropdown-item" id="sel-batch-probe" role="menuitem"><span class="di-title">批量测地区 / 付款 / 家庭</span></button>
+          <button type="button" class="dropdown-item" id="sel-batch-credits" role="menuitem"><span class="di-title">批量测 Flow / Colab 积分</span></button>
           <button type="button" class="dropdown-item" id="sel-close-payment" role="menuitem"><span class="di-title">批量自动关闭付款资料</span></button>
           <button type="button" class="dropdown-item" id="sel-batch-birthday" role="menuitem"><span class="di-title">批量自动补填生日</span></button>
         </div>
@@ -781,7 +1003,9 @@
         <label class="full">浏览器内核（单账号独立隔离，切内核绝不覆盖正版 Chrome 旧登录态）
           <select name="browserEngine" id="account-browser-engine">
             <option value="chrome">正版 Google Chrome（默认，完整保留现有登录态）</option>
-            <option value="shardx">🧬 ShardX C++ 指纹内核 158（独立目录 profiles/&lt;id&gt;--shardx，全项真硬件指纹）</option>
+            <option value="shardx">ShardX C++ 指纹内核 158（独立目录 profiles/&lt;id&gt;--shardx，全项真硬件指纹）</option>
+            <option value="edge">Microsoft Edge（独立目录 profiles/&lt;id&gt;--edge）</option>
+            <option value="brave">Brave 浏览器（独立目录 profiles/&lt;id&gt;--brave）</option>
           </select>
         </label>
         <div id="fp-config-box" class="full fp-box" hidden>
@@ -1410,13 +1634,23 @@
             <label>新建 / 导入账号默认内核（绝不改动已有老账号）
               <select id="set-default-engine">
                 <option value="chrome">正版 Google Chrome（默认）</option>
-                <option value="shardx">🧬 ShardX C++ 指纹内核 158（全项真硬件指纹）</option>
+                <option value="shardx">ShardX C++ 指纹内核 158（全项真硬件指纹）</option>
+                <option value="edge">Microsoft Edge（独立隔离目录）</option>
+                <option value="brave">Brave 浏览器（独立隔离目录）</option>
               </select>
             </label>
-            <label>ShardX 内核路径（留空自动识别同目录 runtime）
+            <label>默认浏览器无感热切目标（支持 Chrome / Edge / Brave）
+              <select id="set-default-browser-target">
+                <option value="chrome">Google Chrome（默认）</option>
+                <option value="edge">Microsoft Edge</option>
+                <option value="brave">Brave 浏览器</option>
+              </select>
+            </label>
+            <label class="full">ShardX 内核路径（留空自动识别同目录 runtime）
               <input id="set-shardx-path" type="text" autocomplete="off" spellcheck="false" placeholder="留空自动识别 runtime/shardx-chromium/ShardX-Windows/chrome.exe">
             </label>
           </div>
+          <div id="set-browsers-detect-card" class="shardx-status-card mt-8">正在探测本机已安装的 Chrome / Edge / Brave…</div>
           <div class="rt-row rt-row-start">
             <button type="button" class="mini-btn" id="set-apply-engine-sel">将所选内核批量应用到已勾选账号（老目录保留不覆盖）</button>
           </div>
@@ -1432,9 +1666,17 @@
             <input type="checkbox" id="set-match-lang">
             <span>正版 Chrome 按账号/代理出口地区自动匹配语言（--lang，如美区 en-US / 日区 ja）</span>
           </label>
-          <label class="rt-field-stack">正版 Chrome 自定义路径（可选，留空自动检测本机 Chrome）
-            <input id="set-chrome-path" type="text" autocomplete="off" spellcheck="false" placeholder="留空自动检测官方 Google Chrome">
-          </label>
+          <div class="rt-manual-grid">
+            <label>Google Chrome 自定义路径（留空自动检测）
+              <input id="set-chrome-path" type="text" autocomplete="off" spellcheck="false" placeholder="留空自动检测官方 Google Chrome">
+            </label>
+            <label>Microsoft Edge 自定义路径（留空自动检测）
+              <input id="set-edge-path" type="text" autocomplete="off" spellcheck="false" placeholder="留空自动检测 msedge.exe">
+            </label>
+            <label class="full">Brave 浏览器自定义路径（留空自动检测）
+              <input id="set-brave-path" type="text" autocomplete="off" spellcheck="false" placeholder="留空自动检测 brave.exe">
+            </label>
+          </div>
           <label class="checkbox-line">
             <input type="checkbox" id="set-fp-seed">
             <span>兼容旧版 Ungoogled Fingerprint-Chromium 参数（仅当你手动在上方填了旧内核路径时启用）</span>
@@ -1550,6 +1792,7 @@
           <button type="button" class="button" id="pool-assign-rr">均衡分配给勾选/未配代理账号</button>
           <button type="button" class="button" id="pool-assign-random-unauth">随机分配给未授权账号</button>
           <button type="button" class="button" id="pool-reclaim-open">♻ 一键按条件回收代理</button>
+          <button type="button" class="button" id="pool-failover-open">⚡ 一键故障转移</button>
           <button type="button" class="text-button" id="pool-clear-selected">把勾选账号改为跟随系统</button>
         </div>
 
@@ -2689,6 +2932,98 @@
         <p id="trash-feedback" class="rt-feedback" role="status"></p>
         <button type="button" class="button danger-outline" id="trash-clear-btn">清空回收站</button>
         <button type="button" class="button primary" id="trash-done">完成</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- v0.13.0 批量探测 Flow / Colab 积分弹窗 -->
+  <dialog id="batch-credits-dialog" class="rt-dialog" aria-labelledby="bc-title">
+    <form id="batch-credits-form">
+      <header class="dialog-header">
+        <div>
+          <h2 id="bc-title">批量探测 Flow / Colab 积分</h2>
+          <p class="view-count">单屏外浏览器会话同步探测 Google Flow 视频积分（batchexecute nzlxg）与 Google Colab GPU 算力余额（ccu-info）。</p>
+        </div>
+        <button type="button" id="bc-close" class="icon-button" aria-label="关闭">×</button>
+      </header>
+      <div class="rt-body">
+        <div class="rt-manual-grid">
+          <label>探测范围
+            <select id="bc-scope">
+              <option value="selected">仅已勾选账号</option>
+              <option value="unchecked">当前筛选视图中未探测过的账号</option>
+              <option value="filtered">当前筛选视图全部账号</option>
+              <option value="all">工作台全部账号</option>
+            </select>
+          </label>
+          <label>并发窗口数
+            <select id="bc-concurrency">
+              <option value="1">并发 1（最稳妥）</option>
+              <option value="2" selected>并发 2（推荐）</option>
+              <option value="3">并发 3（较快）</option>
+            </select>
+          </label>
+        </div>
+        <div class="rt-row rt-row-start mt-8">
+          <label class="checkbox-line"><input type="checkbox" id="bc-inc-flow" checked><span>读取 Google Flow 视频积分（flow.google.com）</span></label>
+          <label class="checkbox-line"><input type="checkbox" id="bc-inc-colab" checked><span>读取 Google Colab 算力 CCU 与可用 GPU</span></label>
+          <label class="checkbox-line"><input type="checkbox" id="bc-auto-login" checked><span>浏览器未登录时自动后台登录</span></label>
+        </div>
+        <p id="bc-scope-summary" class="cell-secondary mt-8"></p>
+        <div class="rt-progress-wrap" id="bc-progress-wrap" hidden>
+          <div class="rt-progress-bar"><i id="bc-progress-bar"></i></div>
+          <span id="bc-progress-text" class="cell-secondary">准备中…</span>
+        </div>
+        <div id="bc-log" class="ao-log-box" hidden></div>
+      </div>
+      <footer class="dialog-actions">
+        <p id="bc-feedback" class="rt-feedback" role="status"></p>
+        <button type="button" class="button danger-outline" id="bc-stop-btn" hidden>停止</button>
+        <button type="button" class="button" id="bc-cancel-btn">关闭</button>
+        <button type="submit" class="button primary" id="bc-start-btn">开始探测</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- v0.13.0 Wave B 代理一键故障转移弹窗 -->
+  <dialog id="proxy-failover-dialog" class="rt-dialog wave-a-dialog" aria-labelledby="pf-title">
+    <form id="proxy-failover-form">
+      <header class="dialog-header">
+        <div>
+          <h2 id="pf-title">代理一键故障转移（Wave B）</h2>
+          <p class="view-count">自动测试已绑定代理节点连通性，找出失联或跨号 AGY 冲突节点，按「同出口地区 → 未导 AGY → 最低负载」生成无感替换预案。</p>
+        </div>
+        <button type="button" id="pf-close" class="icon-button" aria-label="关闭">×</button>
+      </header>
+      <div class="rt-body">
+        <div class="pf-options-row">
+          <label class="checkbox-line"><input type="checkbox" id="pf-test-live" checked><span>实时测通所有已绑定节点（推荐，耗时约 3–8 秒）</span></label>
+          <label class="checkbox-line"><input type="checkbox" id="pf-inc-agy"><span>同时转移「IP 已被其他账号导出过 AGY」的冲突账号</span></label>
+          <label class="checkbox-line"><input type="checkbox" id="pf-same-region" checked><span>优先替换同出口国家/地区节点</span></label>
+          <label class="checkbox-line"><input type="checkbox" id="pf-avoid-agy" checked><span>替换目标避开已被其他账号导过 AGY 的节点</span></label>
+        </div>
+        <div class="rt-row rt-row-start mt-8">
+          <button type="button" class="button" id="pf-scan-btn">扫描并生成故障转移预案</button>
+          <span id="pf-summary-text" class="cell-secondary">点击「扫描」查看需要转移的账号与推荐新节点</span>
+        </div>
+        <div class="pf-preview-wrap" id="pf-preview-wrap" hidden>
+          <table class="pf-preview-table">
+            <thead>
+              <tr>
+                <th>账号</th>
+                <th>当前异常代理</th>
+                <th>原因</th>
+                <th>推荐替换新代理</th>
+              </tr>
+            </thead>
+            <tbody id="pf-preview-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <footer class="dialog-actions">
+        <p id="pf-feedback" class="rt-feedback" role="status"></p>
+        <button type="button" class="button" id="pf-cancel-btn">关闭</button>
+        <button type="submit" class="button primary" id="pf-apply-btn" disabled>确认一键转移 (0)</button>
       </footer>
     </form>
   </dialog>

@@ -7,7 +7,7 @@ const fingerprintMod = require("./fingerprint.cjs");
 
 const DEFAULT_ACCOUNT_PAGE = "https://myaccount.google.com/";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PROFILE_DIR_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:--shardx)?$/i;
+const PROFILE_DIR_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:--(shardx|edge|brave))?$/i;
 
 // Curated distinct profile colors (hex -> signed ARGB int for Chrome Material theme seed).
 const PROFILE_PALETTE = [
@@ -120,6 +120,52 @@ function findChrome(customPath = "") {
     if (fs.existsSync(candidate)) return candidate;
   }
   return "";
+}
+
+function findEdge(customPath = "") {
+  const custom = String(customPath || "").trim();
+  if (custom && fs.existsSync(custom)) return custom;
+  const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+  for (const root of roots) {
+    const candidate = path.join(root, "Microsoft", "Edge", "Application", "msedge.exe");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "";
+}
+
+function findBrave(customPath = "") {
+  const custom = String(customPath || "").trim();
+  if (custom && fs.existsSync(custom)) return custom;
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean);
+  for (const root of roots) {
+    const candidate = path.join(root, "BraveSoftware", "Brave-Browser", "Application", "brave.exe");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "";
+}
+
+function findBrowserBinary(engine = "chrome", options = {}) {
+  const kind = String(engine || "chrome").trim().toLowerCase();
+  if (kind === "edge") return findEdge(options.edgePath || "");
+  if (kind === "brave") return findBrave(options.bravePath || "");
+  if (kind === "shardx") {
+    const p = String(options.shardxBinaryPath || options.shardxPath || "").trim();
+    return p && fs.existsSync(p) ? p : "";
+  }
+  return findChrome(options.chromePath || "");
+}
+
+function detectInstalledBrowsers(options = {}) {
+  const chrome = findChrome(options.chromePath || "");
+  const edge = findEdge(options.edgePath || "");
+  const brave = findBrave(options.bravePath || "");
+  const shardx = findBrowserBinary("shardx", options);
+  return {
+    chrome: { installed: Boolean(chrome), path: chrome, label: "Google Chrome" },
+    edge: { installed: Boolean(edge), path: edge, label: "Microsoft Edge" },
+    brave: { installed: Boolean(brave), path: brave, label: "Brave" },
+    shardx: { installed: Boolean(shardx), path: shardx, label: "ShardX 指纹内核 158" },
+  };
 }
 
 function hexToSignedArgb(hex) {
@@ -338,9 +384,16 @@ function launchProfile(profileDir, account, options = {}) {
     return { pid: child.pid || 0, chrome: shardxExe, browserEngine: "shardx", fingerprint: fp.summary };
   }
 
-  const chrome = findChrome(options.chromePath || "");
-  if (!chrome) {
-    throw new Error("未找到 Google Chrome（或自定义浏览器路径无效）。请安装 Chrome 或在全局设置中检查路径。");
+  const isEdge = effectiveEngine === "edge";
+  const isBrave = effectiveEngine === "brave";
+  const binaryPath = isEdge
+    ? findEdge(options.edgePath || "")
+    : isBrave
+      ? findBrave(options.bravePath || "")
+      : findChrome(options.chromePath || "");
+  if (!binaryPath) {
+    const label = isEdge ? "Microsoft Edge" : isBrave ? "Brave 浏览器" : "Google Chrome";
+    throw new Error(`未找到 ${label}（或自定义浏览器路径无效）。请安装 ${label} 或在全局设置中检查路径。`);
   }
   fs.mkdirSync(profileDir, { recursive: true });
   brandProfile(profileDir, account, options);
@@ -363,7 +416,7 @@ function launchProfile(profileDir, account, options = {}) {
     const lang = pickRegionLang(account);
     if (lang) args.push(`--lang=${lang}`);
   }
-  if (options.enableFingerprintSeed) {
+  if (options.enableFingerprintSeed && !isEdge && !isBrave) {
     const seed = (deterministicHash(account?.id || account?.email || "seed") % 899999999) + 100000000;
     args.push(`--fingerprint=${seed}`);
     args.push("--fingerprint-platform=windows");
@@ -402,13 +455,13 @@ function launchProfile(profileDir, account, options = {}) {
     args.push(DEFAULT_ACCOUNT_PAGE);
   }
 
-  const child = spawn(chrome, args, {
+  const child = spawn(binaryPath, args, {
     detached: true,
     stdio: "ignore",
     windowsHide: false,
   });
   child.unref();
-  return { pid: child.pid || 0, chrome };
+  return { pid: child.pid || 0, chrome: binaryPath, browserEngine: isEdge ? "edge" : isBrave ? "brave" : "chrome" };
 }
 
 /**
@@ -423,7 +476,7 @@ function closeProfile(profileDir) {
 $ErrorActionPreference = 'SilentlyContinue'
 $target = $env:CAW_TARGET_PROFILE.TrimEnd('\\')
 $escaped = [Regex]::Escape($target)
-$procs = Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'" | Where-Object {
+$procs = Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" | Where-Object {
   $_.CommandLine -match ('--user-data-dir=("?)' + $escaped + '(\\\\|"|\\s|$)')
 }
 $pids = @($procs | Select-Object -ExpandProperty ProcessId)
@@ -514,6 +567,10 @@ module.exports = {
   DEFAULT_ACCOUNT_PAGE,
   PROFILE_PALETTE,
   findChrome,
+  findEdge,
+  findBrave,
+  findBrowserBinary,
+  detectInstalledBrowsers,
   isAvailable: (customPath = "") => Boolean(findChrome(customPath)),
   isProfileRunning,
   runningProfiles,
