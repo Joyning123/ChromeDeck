@@ -974,6 +974,7 @@ function createAntigravitySwitcher({
   exeVersionOverride = null,
   fileStorageSupportedOverride = null,
   defaultChromeManager = null,
+  getDefaultChromeManager = null,
   readSystemCredential = null,
   writeSystemCredential = null,
   listPids = null,
@@ -986,6 +987,7 @@ function createAntigravitySwitcher({
   const getHomeDir = () => String(homeDirOverride || os.homedir() || "").trim();
   const getAppDataDir = () => String(appDataDirOverride || process.env.APPDATA || "").trim();
 
+  const resolveDefaultChromeManager = () => (typeof getDefaultChromeManager === "function" ? getDefaultChromeManager() : defaultChromeManager);
   const findPids = typeof listPids === "function" ? listPids : listAntigravityPidsWin;
   const findLsPids = typeof listLanguageServerPids === "function" ? listLanguageServerPids : listLanguageServerPidsWin;
   const doKillLs = typeof killLanguageServerPids === "function" ? killLanguageServerPids : killLanguageServerPidsWin;
@@ -1078,7 +1080,7 @@ function createAntigravitySwitcher({
       supportsSystemCredential: mode === "system_credential_2x",
       supportsHotSwitch: Boolean(running && lsPids.length > 0),
       supportsMultiInstance: Boolean(exePath && (vscdbPath || fileStorageSupported)),
-      supportsDefaultChromeSwitch: Boolean(defaultChromeManager?.getStatus()?.available),
+      supportsDefaultChromeSwitch: Boolean(resolveDefaultChromeManager()?.getStatus()?.available),
       running,
       languageServerCount: lsPids.length,
       activeEmail,
@@ -1359,10 +1361,11 @@ function createAntigravitySwitcher({
         }
       }
     } else if (effectiveStrategy === "default_chrome_launch") {
-      if (!defaultChromeManager) {
+      const defMgr = resolveDefaultChromeManager();
+      if (!defMgr) {
         throw new Error("默认 Chrome 切换控制器未初始化。");
       }
-      defaultChromeResult = defaultChromeManager.activateAccount({
+      defaultChromeResult = defMgr.activateAccount({
         account,
         sourceProfileDir,
         writeBackPrevious: false,

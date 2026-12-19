@@ -1,6 +1,7 @@
 (() => {
   const clock = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
   const numbers = new Intl.NumberFormat("zh-CN");
+  const SVG_NS = "http://www.w3.org/2000/svg";
 
   function localMinute(date = new Date()) {
     return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -13,7 +14,38 @@
     return { date: localMinute(start).slice(0, 10), start: start.toISOString(), end: end.toISOString() };
   }
 
-  function init({ byId, node, pill, button, invoke, loadWorkspace, onQuickRefreshQuota, isQuotaRefreshing, hasRtToken }) {
+  function ensureSharedRingDefs() {
+    if (typeof document === "undefined" || document.getElementById("cd-quota-svg-defs")) return;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.id = "cd-quota-svg-defs";
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;";
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="cd-gem-ring-out" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#3b82f6" />
+          <stop offset="48%" stop-color="#7c5cff" />
+          <stop offset="100%" stop-color="#d946a8" />
+        </linearGradient>
+        <linearGradient id="cd-gem-ring-in" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#2563eb" />
+          <stop offset="100%" stop-color="#6366f1" />
+        </linearGradient>
+        <linearGradient id="cd-cld-ring-out" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#f97316" />
+          <stop offset="100%" stop-color="#d97706" />
+        </linearGradient>
+        <linearGradient id="cd-cld-ring-in" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ea580c" />
+          <stop offset="100%" stop-color="#f59e0b" />
+        </linearGradient>
+      </defs>
+    `;
+    document.body.append(svg);
+  }
+
+  function init({ byId, node, pill, button, invoke, loadWorkspace, onQuickRefreshQuota, isQuotaRefreshing, hasRtToken, getQuotaStyle }) {
+    ensureSharedRingDefs();
     const dialog = byId("usage-dialog");
     const form = byId("usage-form");
     const feedback = byId("usage-feedback");
@@ -30,12 +62,29 @@
       return s.replace(/\s+Models?$/i, "");
     }
 
+    function modelKind(rawName) {
+      const s = String(rawName || "").toLowerCase();
+      if (s.includes("gemini")) return "gemini";
+      if (s.includes("claude")) return "claude";
+      return "other";
+    }
+
+    function modelLabelNode(rawName, extraCls = "") {
+      const kind = modelKind(rawName);
+      const cls = [extraCls, kind === "gemini" ? "qt-model-gemini" : (kind === "claude" ? "qt-model-claude" : "")]
+        .filter(Boolean)
+        .join(" ");
+      const el = node("span", shortGroupName(rawName), cls);
+      el.title = rawName || "";
+      return el;
+    }
+
     function toneForPercent(amount, stale) {
       if (amount == null) return "is-empty";
       if (stale) return "is-stale";
       if (amount <= 0) return "is-zero";
       if (amount < 20) return "is-low";
-      if (amount < 60) return "is-mid";
+      if (amount < 50) return "is-mid";
       return "is-high";
     }
 
@@ -54,89 +103,253 @@
       return remH > 0 ? `${days}d${remH}h` : `${days}d`;
     }
 
-    function quotaMiniBar(label, amount, reset) {
-      const stale = Boolean(reset && new Date(reset) <= new Date());
-      const tone = toneForPercent(amount, stale);
-      const item = node("div", "", `qbar-mini ${tone}`);
-      item.append(node("span", label, "qbar-lbl"));
-
-      const track = node("div", "", "qbar-track");
-      const fill = node("div", "", "qbar-fill");
-      const pct = amount == null ? 0 : Math.max(0, Math.min(100, Number(amount) || 0));
-      fill.style.width = pct + "%";
-      track.append(fill);
-      item.append(track);
-
-      const pctText = amount == null ? "—" : `${Math.round(pct)}%`;
-      item.append(node("span", pctText, "qbar-pct"));
-
-      if (reset) {
-        const fullDetail = (stale ? "已过重置时间（待刷新）：" : "重置时间：") + clock.format(new Date(reset));
-        item.title = `${label} 剩余 ${pctText} · ${fullDetail}`;
-      } else {
-        item.title = `${label} 剩余 ${pctText}`;
-      }
-      return item;
-    }
-
-    function quotaCompactBlock(quota, _rightTools = null, opts = {}) {
+    function buildQuotaTooltip(quota, opts = {}) {
       const historical = Boolean(opts?.historical);
-      const fiveStale = Boolean(quota.fiveReset && new Date(quota.fiveReset) <= new Date());
-      const weekStale = Boolean(quota.weekReset && new Date(quota.weekReset) <= new Date());
       const hasFive = quota.fivePercent != null;
       const hasWeek = quota.weekPercent != null;
-
-      // 轨道优先反映受限桶（周额度优先，无周额度则用 5h 额度），让双行高度与前 3 列严丝合缝
-      const barAmount = hasWeek && hasFive
-        ? Math.min(Number(quota.fivePercent), Number(quota.weekPercent))
-        : (hasWeek ? quota.weekPercent : quota.fivePercent);
-      const barStale = hasWeek && !hasFive ? weekStale : (hasFive && !hasWeek ? fiveStale : (fiveStale && weekStale));
-      const tone = toneForPercent(barAmount, barStale);
-      const groupLower = String(quota.group || "").toLowerCase();
-      const familyCls = groupLower.includes("claude")
-        ? " is-claude"
-        : (groupLower.includes("gemini") ? " is-gemini" : "");
-
-      const line = node("div", "", `qt-line ${tone}${familyCls}` + (historical ? " is-historical" : ""));
+      const fiveStale = Boolean(quota.fiveReset && new Date(quota.fiveReset) <= new Date());
+      const weekStale = Boolean(quota.weekReset && new Date(quota.weekReset) <= new Date());
       const syncText = clock.format(new Date(quota.observedAt));
       const tipParts = [`${quota.group}`];
       if (hasFive) {
-        const fHint = quota.fiveReset ? ` (${fiveStale ? "待刷" : "重置 " + formatShortReset(quota.fiveReset)})` : "";
+        const fHint = quota.fiveReset ? ` (${fiveStale ? "已过重置待刷" : "重置 " + formatShortReset(quota.fiveReset)})` : "";
         tipParts.push(`5h: ${Math.round(Number(quota.fivePercent))}%${fHint}`);
       }
       if (hasWeek) {
-        const wHint = quota.weekReset ? ` (${weekStale ? "待刷" : "重置 " + formatShortReset(quota.weekReset)})` : "";
+        const wHint = quota.weekReset ? ` (${weekStale ? "已过重置待刷" : "重置 " + formatShortReset(quota.weekReset)})` : "";
         tipParts.push(`周: ${Math.round(Number(quota.weekPercent))}%${wHint}`);
       }
       tipParts.push(historical ? `旧记录 · 原同步于 ${syncText}` : `同步于 ${syncText} · ${sourceLabel(quota)}`);
-      line.title = tipParts.join(" · ");
+      return tipParts.join(" · ");
+    }
 
-      const lbl = node("span", shortGroupName(quota.group), "qt-lbl");
+    function buildCycleMiniTrack(tag, amount, reset, kind, singleSpan = false) {
+      const stale = Boolean(reset && new Date(reset) <= new Date());
+      const tone = toneForPercent(amount, stale);
+      const wrap = node("div", "", `qt-pair-item is-${kind} ${tone}` + (singleSpan ? " is-span" : ""));
+      wrap.append(node("span", tag, "qt-cycle-tag"));
       const track = node("span", "", "qt-track");
       const fill = node("span", "", "qt-fill");
-      const pct = barAmount == null ? 0 : Math.max(0, Math.min(100, Number(barAmount) || 0));
+      const pct = amount == null ? 0 : Math.max(0, Math.min(100, Number(amount) || 0));
       fill.style.width = pct + "%";
       track.append(fill);
-
-      const primaryPctText = hasFive
-        ? `${Math.round(Number(quota.fivePercent))}%`
-        : (hasWeek ? `${Math.round(Number(quota.weekPercent))}%` : "—");
-      const pctEl = node("span", primaryPctText, "qt-pct");
-
-      let subText = "";
-      if (hasWeek && hasFive) {
-        subText = `周${Math.round(Number(quota.weekPercent))}%`;
-      } else if (hasWeek && quota.weekReset && Number(quota.weekPercent) < 100) {
-        subText = formatShortReset(quota.weekReset);
-      } else if (hasFive && quota.fiveReset && Number(quota.fivePercent) < 100) {
-        subText = formatShortReset(quota.fiveReset);
-      } else if (historical) {
-        subText = "旧记录";
+      wrap.append(track);
+      const pctText = amount == null ? "—" : `${Math.round(pct)}%`;
+      wrap.append(node("span", pctText, "qt-pct"));
+      if (singleSpan && reset && (stale || pct < 100)) {
+        const rst = formatShortReset(reset);
+        if (rst) wrap.append(node("span", rst, "qt-reset-mini" + (stale ? " is-stale" : "")));
       }
-      const subEl = node("span", subText, "qt-sub" + (weekStale || fiveStale ? " is-stale" : ""));
+      return wrap;
+    }
 
-      line.append(lbl, track, pctEl, subEl);
-      return line;
+    // 方案 A（默认）：2×2 四条并排微进度条（4 根完全独立的进度条，依然保持紧凑 2 行高）
+    function renderGrid2x2Row(quota, opts = {}) {
+      const kind = modelKind(quota.group);
+      const hasFive = quota.fivePercent != null;
+      const hasWeek = quota.weekPercent != null;
+      const row = node("div", "", `qt-2x2-row is-${kind}` + (opts.historical ? " is-historical" : ""));
+      row.title = buildQuotaTooltip(quota, opts);
+      row.append(modelLabelNode(quota.group, "qt-lbl"));
+      if (hasFive && hasWeek) {
+        row.append(
+          buildCycleMiniTrack("5h", quota.fivePercent, quota.fiveReset, kind, false),
+          buildCycleMiniTrack("周", quota.weekPercent, quota.weekReset, kind, false),
+        );
+      } else if (hasFive) {
+        row.append(buildCycleMiniTrack("5h", quota.fivePercent, quota.fiveReset, kind, true));
+      } else if (hasWeek) {
+        row.append(buildCycleMiniTrack("周", quota.weekPercent, quota.weekReset, kind, true));
+      } else {
+        row.append(buildCycleMiniTrack("5h", null, null, kind, true));
+      }
+      return row;
+    }
+
+    // 方案 B：4 行独立长条 + 右侧常显重置倒计时
+    function renderBars4Group(quota, opts = {}) {
+      const kind = modelKind(quota.group);
+      const hasFive = quota.fivePercent != null;
+      const hasWeek = quota.weekPercent != null;
+      const groupWrap = node("div", "", `qt-bars4-group is-${kind}` + (opts.historical ? " is-historical" : ""));
+      groupWrap.title = buildQuotaTooltip(quota, opts);
+
+      const cycles = [];
+      if (hasFive) cycles.push({ tag: "5h", amount: quota.fivePercent, reset: quota.fiveReset });
+      if (hasWeek) cycles.push({ tag: "周", amount: quota.weekPercent, reset: quota.weekReset });
+      if (cycles.length === 0) cycles.push({ tag: "5h", amount: null, reset: null });
+
+      cycles.forEach((cy, idx) => {
+        const stale = Boolean(cy.reset && new Date(cy.reset) <= new Date());
+        const tone = toneForPercent(cy.amount, stale);
+        const line = node("div", "", `qt-b4-line is-${kind} ${tone}`);
+        if (idx === 0) {
+          line.append(modelLabelNode(quota.group, "qt-lbl"));
+        } else {
+          line.append(node("span", "", "qt-lbl"));
+        }
+        line.append(node("span", cy.tag, "qt-cycle-tag"));
+        const track = node("span", "", "qt-track");
+        const fill = node("span", "", "qt-fill");
+        const pct = cy.amount == null ? 0 : Math.max(0, Math.min(100, Number(cy.amount) || 0));
+        fill.style.width = pct + "%";
+        track.append(fill);
+        line.append(track);
+        line.append(node("span", cy.amount == null ? "—" : `${Math.round(pct)}%`, "qt-pct"));
+        const rst = cy.reset && (stale || pct < 100) ? formatShortReset(cy.reset) : "";
+        line.append(node("span", rst || "—", "qt-b4-reset" + (stale ? " is-stale" : "")));
+        groupWrap.append(line);
+      });
+      return groupWrap;
+    }
+
+    // 方案 C：双同心进度环（外环 = 周，内环 = 5h）
+    function ringStrokeFor(kind, tone, isOuter) {
+      if (tone === "is-zero" || tone === "is-low") return "var(--err-bar)";
+      if (tone === "is-mid" || tone === "is-stale") return "var(--warn-bar)";
+      if (kind === "gemini") return isOuter ? "url(#cd-gem-ring-out)" : "url(#cd-gem-ring-in)";
+      if (kind === "claude") return isOuter ? "url(#cd-cld-ring-out)" : "url(#cd-cld-ring-in)";
+      return "var(--ok-bar)";
+    }
+
+    function buildDualRingSvg(kind, weekPct, weekTone, fivePct, fiveTone) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 36 36");
+      svg.setAttribute("width", "34");
+      svg.setAttribute("height", "34");
+      svg.setAttribute("class", "qt-ring-svg");
+      svg.setAttribute("aria-hidden", "true");
+
+      const addCircle = (r, sw, stroke, dashArray = "", dashOffset = "", opacity = "") => {
+        const c = document.createElementNS(SVG_NS, "circle");
+        c.setAttribute("cx", "18");
+        c.setAttribute("cy", "18");
+        c.setAttribute("r", String(r));
+        c.setAttribute("fill", "none");
+        c.setAttribute("stroke", stroke);
+        c.setAttribute("stroke-width", String(sw));
+        if (dashArray) {
+          c.setAttribute("stroke-linecap", "round");
+          c.setAttribute("stroke-dasharray", dashArray);
+          c.setAttribute("stroke-dashoffset", dashOffset);
+        }
+        if (opacity) c.setAttribute("opacity", opacity);
+        svg.append(c);
+      };
+
+      const rOut = 14;
+      const rIn = 9.2;
+      const cOut = 2 * Math.PI * rOut;
+      const cIn = 2 * Math.PI * rIn;
+
+      // Outer ring = Weekly
+      addCircle(rOut, 3.2, weekTone === "is-zero" ? "var(--err-bg)" : "var(--track-bg)");
+      if (weekPct != null && weekPct > 0) {
+        const clamped = Math.max(0, Math.min(100, Number(weekPct) || 0));
+        addCircle(
+          rOut,
+          3.2,
+          ringStrokeFor(kind, weekTone, true),
+          cOut.toFixed(1),
+          (cOut * (1 - clamped / 100)).toFixed(1),
+          weekTone === "is-stale" ? "0.55" : "",
+        );
+      }
+
+      // Inner ring = 5h
+      addCircle(rIn, 3.0, fiveTone === "is-zero" ? "var(--err-bg)" : "var(--track-bg)");
+      if (fivePct != null && fivePct > 0) {
+        const clamped = Math.max(0, Math.min(100, Number(fivePct) || 0));
+        addCircle(
+          rIn,
+          3.0,
+          ringStrokeFor(kind, fiveTone, false),
+          cIn.toFixed(1),
+          (cIn * (1 - clamped / 100)).toFixed(1),
+          fiveTone === "is-stale" ? "0.55" : "",
+        );
+      }
+      return svg;
+    }
+
+    function renderRingsCell(quotas, opts = {}) {
+      const grid = node("div", "", "qt-rings-grid");
+      quotas.slice(0, 2).forEach((q) => {
+        const kind = modelKind(q.group);
+        const fiveStale = Boolean(q.fiveReset && new Date(q.fiveReset) <= new Date());
+        const weekStale = Boolean(q.weekReset && new Date(q.weekReset) <= new Date());
+        const fiveTone = toneForPercent(q.fivePercent, fiveStale);
+        const weekTone = toneForPercent(q.weekPercent, weekStale);
+
+        const unit = node("div", "", `qt-ring-unit is-${kind}` + (opts.historical ? " is-historical" : ""));
+        unit.title = buildQuotaTooltip(q, opts);
+        unit.append(buildDualRingSvg(kind, q.weekPercent, weekTone, q.fivePercent, fiveTone));
+
+        const info = node("div", "", "qt-ring-info");
+        info.append(modelLabelNode(q.group, "qt-ring-name"));
+        const nums = node("div", "", "qt-ring-nums");
+        if (q.fivePercent != null) {
+          const s5 = node("span", "", `qt-ring-kv ${fiveTone}`);
+          s5.append(node("span", "5h", "qt-ring-k"), node("span", `${Math.round(Number(q.fivePercent))}%`, "qt-ring-v"));
+          nums.append(s5);
+        }
+        if (q.weekPercent != null) {
+          const sw = node("span", "", `qt-ring-kv ${weekTone}`);
+          sw.append(node("span", "周", "qt-ring-k"), node("span", `${Math.round(Number(q.weekPercent))}%`, "qt-ring-v"));
+          nums.append(sw);
+        }
+        info.append(nums);
+        unit.append(info);
+        grid.append(unit);
+      });
+      return grid;
+    }
+
+    // 方案 D：5 段式电量块矩阵（2×2，每格 20%，Gemini 呈现官方蓝→紫→粉渐变阶梯）
+    function buildBlockMeter(tag, amount, reset, kind, singleSpan = false) {
+      const stale = Boolean(reset && new Date(reset) <= new Date());
+      const tone = toneForPercent(amount, stale);
+      const wrap = node("div", "", `qt-pair-item qt-block-item is-${kind} ${tone}` + (singleSpan ? " is-span" : ""));
+      wrap.append(node("span", tag, "qt-cycle-tag"));
+
+      const pct = amount == null ? 0 : Math.max(0, Math.min(100, Number(amount) || 0));
+      const roundedPct = Math.round(pct);
+      const filled = amount == null || roundedPct <= 0 ? 0 : Math.max(1, Math.min(5, Math.round(pct / 20)));
+      const segs = node("span", "", "qt-segs");
+      for (let i = 0; i < 5; i += 1) {
+        const on = i < filled;
+        const seg = node("span", "", "qt-seg" + (on ? ` is-on seg-${i + 1}` : ""));
+        segs.append(seg);
+      }
+      wrap.append(segs);
+      wrap.append(node("span", amount == null ? "—" : `${Math.round(pct)}%`, "qt-pct"));
+      if (singleSpan && reset && (stale || pct < 100)) {
+        const rst = formatShortReset(reset);
+        if (rst) wrap.append(node("span", rst, "qt-reset-mini" + (stale ? " is-stale" : "")));
+      }
+      return wrap;
+    }
+
+    function renderBlocksRow(quota, opts = {}) {
+      const kind = modelKind(quota.group);
+      const hasFive = quota.fivePercent != null;
+      const hasWeek = quota.weekPercent != null;
+      const row = node("div", "", `qt-2x2-row is-blocks is-${kind}` + (opts.historical ? " is-historical" : ""));
+      row.title = buildQuotaTooltip(quota, opts);
+      row.append(modelLabelNode(quota.group, "qt-lbl"));
+      if (hasFive && hasWeek) {
+        row.append(
+          buildBlockMeter("5h", quota.fivePercent, quota.fiveReset, kind, false),
+          buildBlockMeter("周", quota.weekPercent, quota.weekReset, kind, false),
+        );
+      } else if (hasFive) {
+        row.append(buildBlockMeter("5h", quota.fivePercent, quota.fiveReset, kind, true));
+      } else if (hasWeek) {
+        row.append(buildBlockMeter("周", quota.weekPercent, quota.weekReset, kind, true));
+      } else {
+        row.append(buildBlockMeter("5h", null, null, kind, true));
+      }
+      return row;
     }
 
     function buildRefreshButton(account) {
@@ -148,8 +361,7 @@
       refreshBtn.disabled = spinning;
       refreshBtn.title = spinning ? "正在探测最新额度…" : "一键轻量探测最新额度（0 Token）";
       refreshBtn.setAttribute("aria-label", "刷新额度 " + account.email);
-      const svgNS = "http://www.w3.org/2000/svg";
-      const svg = document.createElementNS(svgNS, "svg");
+      const svg = document.createElementNS(SVG_NS, "svg");
       svg.setAttribute("viewBox", "0 0 24 24");
       svg.setAttribute("width", "12");
       svg.setAttribute("height", "12");
@@ -165,11 +377,11 @@
         "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16",
         "M16 16h5v5",
       ]) {
-        const p = document.createElementNS(svgNS, "path");
+        const p = document.createElementNS(SVG_NS, "path");
         p.setAttribute("d", d);
-        svg.appendChild(p);
+        svg.append(p);
       }
-      refreshBtn.appendChild(svg);
+      refreshBtn.append(svg);
       refreshBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         onQuickRefreshQuota(account);
@@ -217,7 +429,11 @@
     function quotaLine(quota, showTime = false) {
       const group = node("div", "", "quota-card");
       const head = node("div", "", "quota-card-head");
-      const titleEl = node("span", showTime ? quota.group : shortGroupName(quota.group), "quota-name");
+      const kind = modelKind(quota.group);
+      const titleCls = ["quota-name", kind === "gemini" ? "qt-model-gemini" : (kind === "claude" ? "qt-model-claude" : "")]
+        .filter(Boolean)
+        .join(" ");
+      const titleEl = node("span", showTime ? quota.group : shortGroupName(quota.group), titleCls);
       titleEl.title = quota.group;
       head.append(titleEl);
       group.append(head);
@@ -347,7 +563,8 @@
     });
 
     function renderCombinedCell(account, overview) {
-      const cell = node("td", "", "quota-td");
+      const styleMode = typeof getQuotaStyle === "function" ? (getQuotaStyle() || "grid_2x2") : "grid_2x2";
+      const cell = node("td", "", `quota-td is-qstyle-${styleMode}`);
       const usage = overview?.accounts[account.id];
       const quotas = usage?.quotas || [];
       const refreshBtn = buildRefreshButton(account);
@@ -377,16 +594,26 @@
         const historicalReason = isHistorical
           ? `当前账号处于「${stateText}」，以下为历史残留额度快照（原同步于 ${latestSync}），恢复可用后自动刷新`
           : "";
-        const panel = node("div", "", "quota-panel" + (isHistorical ? " is-historical" : ""));
+        const panel = node("div", "", `quota-panel is-qstyle-${styleMode}` + (isHistorical ? " is-historical" : ""));
         if (isHistorical) panel.title = historicalReason;
-        const rowsWrap = node("div", "", "qt-rows");
-        quotas.slice(0, 2).forEach((q) => {
-          rowsWrap.append(quotaCompactBlock(q, null, {
-            historical: isHistorical,
-            historicalReason,
-          }));
-        });
-        panel.append(rowsWrap);
+        const opts = { historical: isHistorical, historicalReason };
+
+        if (styleMode === "rings") {
+          panel.append(renderRingsCell(quotas, opts));
+        } else if (styleMode === "bars_4") {
+          const wrap = node("div", "", "qt-bars4-wrap");
+          quotas.slice(0, 2).forEach((q) => wrap.append(renderBars4Group(q, opts)));
+          panel.append(wrap);
+        } else if (styleMode === "blocks") {
+          const wrap = node("div", "", "qt-rows");
+          quotas.slice(0, 2).forEach((q) => wrap.append(renderBlocksRow(q, opts)));
+          panel.append(wrap);
+        } else {
+          const wrap = node("div", "", "qt-rows");
+          quotas.slice(0, 2).forEach((q) => wrap.append(renderGrid2x2Row(q, opts)));
+          panel.append(wrap);
+        }
+
         const floatTools = node("div", "", "quota-float-tools");
         floatTools.append(tools);
         panel.append(floatTools);

@@ -181,7 +181,7 @@ function getAntigravitySwitcher() {
     antigravitySwitcher = antigravitySwitchMod.createAntigravitySwitcher({
       dataDirectory: getStore().directory,
       getCustomExePath: () => getSettingsStore().get().antigravityExePath || "",
-      defaultChromeManager: getDefaultChrome(),
+      getDefaultChromeManager: () => getDefaultChrome(),
     });
   }
   return antigravitySwitcher;
@@ -473,16 +473,16 @@ async function handleSaveAccount(args) {
     if (draft.familyGroupName === undefined) draft.familyGroupName = existing.familyGroupName || "";
     if (draft.familyRole === undefined) draft.familyRole = existing.familyRole || "";
     if (draft.familySlot === undefined) draft.familySlot = existing.familySlot || 0;
-    if (draft.familyRemainingSlots === undefined) draft.familyRemainingSlots = existing.familyRemainingSlots ?? -1;
+    if (draft.familyRemainingSlots === undefined) draft.familyRemainingSlots = existing.familyRemainingSlots ?? null;
     if (draft.familySharingEnabled === undefined) draft.familySharingEnabled = existing.familySharingEnabled || "unknown";
     if (draft.familyPendingInvites === undefined) draft.familyPendingInvites = existing.familyPendingInvites || [];
     if (draft.familyCheckedAt === undefined) draft.familyCheckedAt = existing.familyCheckedAt || "";
-    if (draft.flowCredits === undefined) draft.flowCredits = existing.flowCredits ?? -1;
-    if (draft.flowTotalCredits === undefined) draft.flowTotalCredits = existing.flowTotalCredits ?? -1;
+    if (draft.flowCredits === undefined) draft.flowCredits = existing.flowCredits ?? null;
+    if (draft.flowTotalCredits === undefined) draft.flowTotalCredits = existing.flowTotalCredits ?? null;
     if (draft.flowResetAt === undefined) draft.flowResetAt = existing.flowResetAt || "";
     if (draft.flowTier === undefined) draft.flowTier = existing.flowTier || "";
     if (draft.flowCheckedAt === undefined) draft.flowCheckedAt = existing.flowCheckedAt || "";
-    if (draft.colabCcu === undefined) draft.colabCcu = existing.colabCcu ?? -1;
+    if (draft.colabCcu === undefined) draft.colabCcu = existing.colabCcu ?? null;
     if (draft.colabTier === undefined) draft.colabTier = existing.colabTier || "";
     if (draft.colabEligibleGpus === undefined) draft.colabEligibleGpus = existing.colabEligibleGpus || [];
     if (draft.colabCheckedAt === undefined) draft.colabCheckedAt = existing.colabCheckedAt || "";
@@ -1481,6 +1481,9 @@ async function closeQueueAccountBrowser(accountId) {
     }
     await queueSleep(200);
   }
+  if (sess?.profileDir && typeof browser.sanitizeOffscreenWindowPlacement === "function") {
+    try { browser.sanitizeOffscreenWindowPlacement(sess.profileDir); } catch { /* ignore */ }
+  }
 }
 
 function classifyVerifyMethodFromProbe(probe) {
@@ -1934,13 +1937,14 @@ async function prepareOffscreenProbeContext(accountId) {
     });
   }
 
-  let credentials = { password: "", totpSecret: "" };
+  let credentials = { password: "", totpSecret: "", recoveryEmail: String(account.recoveryEmail || "") };
   try {
     const sec = getSecretsVault().get(account.id);
     if (sec) {
       credentials = {
         password: String(sec.password || ""),
         totpSecret: String(sec.totpSecret || ""),
+        recoveryEmail: String(account.recoveryEmail || ""),
       };
     }
   } catch { /* non-fatal */ }
@@ -4579,9 +4583,9 @@ function applyMotherProbePatch(accountId, res) {
   if (res.hasFamilyGroup && res.familyGroupId) {
     patch.familyGroupId = res.familyGroupId;
   }
-  if (res.isManager) {
+  if (res.isManager === true) {
     patch.familyRole = "manager";
-  } else if (res.hasFamilyGroup) {
+  } else if (res.isManager === false && res.hasFamilyGroup) {
     const cur = getStore().get(accountId);
     if (!cur.familyRole) patch.familyRole = "member";
   }
@@ -4590,6 +4594,12 @@ function applyMotherProbePatch(accountId, res) {
 
 async function probeSingleAccountPaymentAndFamily(accountId, { autoLogin = true, isCancelled = null, onLog = null } = {}) {
   const ctx = await prepareOffscreenProbeContext(accountId);
+  if (!existsSync(ctx.profileDir) && autoLogin) {
+    const preLogin = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+    if (!preLogin.ok) {
+      return { accountId, email: ctx.account.email, ok: false, signedIn: false, status: "need_login", reason: preLogin.error || "尚未登录且后台自动登录失败" };
+    }
+  }
   const runProbe = () => familyCarpool.probeMotherStatus({
     browser,
     profileDir: ctx.profileDir,
@@ -4691,6 +4701,13 @@ async function handleCarpoolSetupMother(args) {
   try {
     const ctx = await prepareOffscreenProbeContext(motherId);
     emitCarpoolEvent({ type: "start", action: "setup_mother", total: 1, done: 0, message: `正在为母号 ${ctx.account.email} 建家并开启家庭共享…` });
+    if (!existsSync(ctx.profileDir) && autoLogin) {
+      await ensureOffscreenSignedIn(motherId, {
+        autoLogin,
+        isCancelled: () => carpoolJobState.cancelled,
+        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
+      });
+    }
     const runSetup = () => familyCarpool.setupMotherAndInvite({
       browser,
       profileDir: ctx.profileDir,
@@ -4755,6 +4772,12 @@ async function closeSingleChildPaymentGuarded(accountId, { motherId = "", autoLo
     };
   }
   const ctx = await prepareOffscreenProbeContext(accountId);
+  if (!existsSync(ctx.profileDir) && autoLogin) {
+    const preLogin = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+    if (!preLogin.ok) {
+      return { accountId, email: acc.email, ok: false, status: "not_signed_in", message: preLogin.error || "尚未登录且后台自动登录失败" };
+    }
+  }
   const runClose = () => profileProbe.closePaymentProfile({
     browser,
     profileDir: ctx.profileDir,
@@ -4768,7 +4791,7 @@ async function closeSingleChildPaymentGuarded(accountId, { motherId = "", autoLo
     credentials: ctx.credentials,
   });
   let res = await runClose();
-  if (!res.signedIn && autoLogin) {
+  if (res.status === "not_signed_in" && autoLogin) {
     const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
     if (login.ok) res = await runClose();
   }
@@ -4819,7 +4842,7 @@ async function handleCarpoolCloseChildPayments(args) {
           emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "ok", message: `${email} → ${r.status === "closed" ? "支付资料已关闭（现为万能白卡）" : "原本即无支付资料"}` });
         } else {
           failCount += 1;
-          emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "err", message: `${email} → ${r.detail || r.error || r.status || "关闭失败"}` });
+          emitCarpoolEvent({ type: "progress", action: "close_payments", total: ids.length, done, okCount, failCount, email, level: "err", message: `${email} → ${r.message || r.reason || r.detail || r.error || r.status || "关闭失败"}` });
         }
         notifyMainRefresh();
         return r;
@@ -4919,8 +4942,9 @@ async function handleCarpoolRunLoop(args) {
               readyChildren.push(s.get(ch.id));
               emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段1] ${ch.email} → ${r.status === "closed" ? "支付资料已关，转万能白卡" : "无支付资料，可直接上车"}` });
             } else {
-              summary.paymentCloseFailed.push({ email: ch.email, reason: r.reason || r.detail || r.error || r.status || "关闭失败" });
-              emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段1] ${ch.email} 清理失败：${r.reason || r.detail || r.error || r.status}` });
+              const errText = r.message || r.reason || r.detail || r.error || r.status || "关闭失败";
+              summary.paymentCloseFailed.push({ email: ch.email, reason: errText });
+              emitCarpoolEvent({ type: "log", level: "err", email: ch.email, message: `[阶段1] ${ch.email} 清理失败：${errText}` });
             }
             notifyMainRefresh();
           } catch (err) {
@@ -4948,6 +4972,13 @@ async function handleCarpoolRunLoop(args) {
     // Stage 2: 母号建家 + 开家庭共享 + 单会话批量发出全部邀请
     emitCarpoolEvent({ type: "stage", stage: 2, message: `阶段 2/4：母号 ${mother.email} 建家/共享并一次性邀请 ${emailsToInvite.length} 位成员…` });
     const motherCtx = await prepareOffscreenProbeContext(motherId);
+    if (!existsSync(motherCtx.profileDir) && autoLogin) {
+      await ensureOffscreenSignedIn(motherId, {
+        autoLogin,
+        isCancelled: () => carpoolJobState.cancelled,
+        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
+      });
+    }
     const runMotherInvite = () => familyCarpool.setupMotherAndInvite({
       browser,
       profileDir: motherCtx.profileDir,
@@ -5012,6 +5043,13 @@ async function handleCarpoolRunLoop(args) {
           if (carpoolJobState.cancelled) return;
           try {
             const cCtx = await prepareOffscreenProbeContext(ch.id);
+            if (!existsSync(cCtx.profileDir) && autoLogin) {
+              await ensureOffscreenSignedIn(ch.id, {
+                autoLogin,
+                isCancelled: () => carpoolJobState.cancelled,
+                onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
+              });
+            }
             const runAccept = () => familyCarpool.acceptFamilyInviteForChild({
               browser,
               profileDir: cCtx.profileDir,
@@ -5129,6 +5167,9 @@ async function handleCreditsProbeAccount(args) {
   const includeColab = args?.includeColab !== false;
   const autoLogin = args?.autoLogin !== false;
   const ctx = await prepareOffscreenProbeContext(accountId);
+  if (!existsSync(ctx.profileDir) && autoLogin) {
+    await ensureOffscreenSignedIn(accountId, { autoLogin });
+  }
   const runProbe = () => creditsProbe.probeFlowAndColab({
     browser,
     profileDir: ctx.profileDir,
@@ -5175,6 +5216,12 @@ async function handleCreditsProbeBatch(args) {
       const email = acc?.email || accountId;
       try {
         const ctx = await prepareOffscreenProbeContext(accountId);
+        if (!existsSync(ctx.profileDir) && autoLogin && !creditsJobState.cancelled) {
+          await ensureOffscreenSignedIn(accountId, {
+            autoLogin,
+            isCancelled: () => creditsJobState.cancelled,
+          });
+        }
         const runProbe = () => creditsProbe.probeFlowAndColab({
           browser,
           profileDir: ctx.profileDir,

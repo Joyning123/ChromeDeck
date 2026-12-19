@@ -190,7 +190,7 @@ function normalizeFields(raw) {
   const remRaw = base.familyRemainingSlots;
   const familyRemainingSlots = (remRaw === null || remRaw === undefined || remRaw === "")
     ? null
-    : (Number.isFinite(Number(remRaw)) ? Math.max(0, Math.min(5, Math.floor(Number(remRaw)))) : null);
+    : (Number.isFinite(Number(remRaw)) && Number(remRaw) >= 0 ? Math.min(5, Math.floor(Number(remRaw))) : null);
   const familySharingEnabled = VALID_FAMILY_SHARING.has(base.familySharingEnabled) ? base.familySharingEnabled : "unknown";
   const familyPendingInvites = Array.isArray(base.familyPendingInvites)
     ? [...new Set(base.familyPendingInvites.map((e) => String(e || "").trim().toLowerCase()).filter((e) => e.includes("@")))]

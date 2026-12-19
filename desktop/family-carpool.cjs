@@ -177,7 +177,7 @@ function parseFamilyAcceptPage({ url = "", text = "", buttons = [] } = {}) {
  */
 function classifyCarpoolWorkspace(accounts = [], selectedMotherId = "", opts = {}) {
   const list = Array.isArray(accounts) ? accounts : [];
-  const motherScope = opts.motherScope || "banned_ultra"; // banned_ultra | all_ultra | all
+  const motherScope = opts.motherScope || "available_ultra"; // available_ultra | all_ultra | banned_ultra | all
   const motherCountryFilter = normalizePaymentCountry(opts.motherCountry || "");
   const motherGroupFilter = String(opts.motherGroup || "").trim();
   const motherQuery = String(opts.motherQuery || "").trim().toLowerCase();
@@ -249,6 +249,7 @@ function classifyCarpoolWorkspace(accounts = [], selectedMotherId = "", opts = {
   const mothers = [];
   for (const a of list) {
     const ultra = isAccountUltra(a);
+    if (motherScope === "available_ultra" && !(ultra && a.antigravityState !== "restricted" && a.familyRole !== "member")) continue;
     if (motherScope === "banned_ultra" && !(ultra && a.antigravityState === "restricted" && a.familyRole !== "member")) continue;
     if (motherScope === "all_ultra" && !(ultra && a.familyRole !== "member")) continue;
 
@@ -280,11 +281,14 @@ function classifyCarpoolWorkspace(accounts = [], selectedMotherId = "", opts = {
     });
   }
 
-  // 排序：有空位 > 已开共享 > 可直接匹配子号数 > 已查支付国家 > 封禁 Ultra 优先
+  // 排序：有空位 > 未封号可用 Ultra 优先 > 可直接匹配子号数 > 已开共享 > 已查支付国家
   mothers.sort((x, y) => {
     const xOpen = x.remainingSlots > 0 ? 1 : 0;
     const yOpen = y.remainingSlots > 0 ? 1 : 0;
     if (xOpen !== yOpen) return yOpen - xOpen;
+    const xAvail = x.account.antigravityState === "available" ? 2 : (x.account.antigravityState !== "restricted" ? 1 : 0);
+    const yAvail = y.account.antigravityState === "available" ? 2 : (y.account.antigravityState !== "restricted" ? 1 : 0);
+    if (xAvail !== yAvail) return yAvail - xAvail;
     if (x.directMatchCount !== y.directMatchCount) return y.directMatchCount - x.directMatchCount;
     const xShared = x.sharingEnabled === "yes" ? 1 : 0;
     const yShared = y.sharingEnabled === "yes" ? 1 : 0;
@@ -489,9 +493,9 @@ async function inspectInteractivePage(pageWs) {
 /**
  * 探测母号的真实支付国家（GI6Jdd + payments）与家庭组状态（建家态、空位数、共享态、待确认列表）。
  */
-async function probeMotherStatus({ browser, profileDir, account, bridgeProxyUrl = "", chromePath = "", shardxBinaryPath = "", edgePath = "", bravePath = "", credentials = {} }) {
+async function probeMotherStatus({ browser, profileDir, account, bridgeProxyUrl = "", chromePath = "", shardxBinaryPath = "", edgePath = "", bravePath = "", extraArgs = [], credentials = {} }) {
   const sess = await profileProbe.launchOffscreenProbeSession({
-    browser, profileDir, account, bridgeProxyUrl, chromePath, shardxBinaryPath, edgePath, bravePath,
+    browser, profileDir, account, bridgeProxyUrl, chromePath, shardxBinaryPath, edgePath, bravePath, extraArgs,
     startUrl: FAMILY_DETAILS_EN,
   });
   try {
@@ -573,7 +577,7 @@ async function probeMotherStatus({ browser, profileDir, account, bridgeProxyUrl 
       try {
         await sess.close();
         const det = await profileProbe.probePaymentProfileDetails({
-          browser, profileDir, account, bridgeProxyUrl, chromePath, shardxBinaryPath, credentials,
+          browser, profileDir, account, bridgeProxyUrl, chromePath, edgePath, bravePath, shardxBinaryPath, extraArgs, credentials,
         });
         if (det?.paymentProfileStatus) paymentProfileStatus = det.paymentProfileStatus;
         if (det?.country) paymentCountry = normalizePaymentCountry(det.country);
@@ -584,6 +588,7 @@ async function probeMotherStatus({ browser, profileDir, account, bridgeProxyUrl 
       ok: true,
       signedIn: true,
       hasFamilyGroup: Boolean(familyParsed?.hasFamilyGroup),
+      isManager: familyParsed?.isManager ?? null,
       familyGroupId: familyParsed?.familyGroupId || "",
       remainingSlots: familyParsed?.remainingSlots ?? (familyParsed?.hasFamilyGroup ? Math.max(0, 6 - (familyParsed.members?.length || 1)) : 5),
       familySharingEnabled: oneFamilySharing,

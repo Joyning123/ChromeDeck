@@ -12,8 +12,15 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
 
-const CAPTCHA_URL_RE = /challenge\/(recaptcha|ipp|dp|bc|iap|az|ootp|sk|pwd_reset)|(?:^|\/|-|_)(captcha|turnstile|arkoselabs|hcaptcha)(?:$|\/|-|_)/i;
+const HARD_PAUSE_URL_RE = /challenge\/(recaptcha|bc|iap\/qrcode|pwd_reset|sq)|speedbump\/idvreenable|uplevelingstep|(?:^|\/|-|_)(captcha|turnstile|arkoselabs|hcaptcha)(?:$|\/|-|_)/i;
+const SWITCHABLE_2SV_URL_RE = /challenge\/(dp|pk|webauthn|az|sk|skotp|wa|ipp|ootp)/i;
+const IAP_URL_RE = /challenge\/iap\b/i;
+const SELECTION_URL_RE = /challenge\/selection\b/i;
 const CAPTCHA_TEXT_RE = /captcha|图形验证|图片验证|输入图中|人机验证|verify you are human|i'm not a robot/i;
+const TRY_ANOTHER_WAY_RE = /试试其他方式|試試其他方式|尝试其他方式|改用其他方式|使用其他方式|其他验证方式|其他驗證方式|更多验证方法|更多驗證方法|try another way|use another (?:way|method)|more ways to verify|other ways to sign in|別の方法を試す|別の方法/i;
+const TOTP_OPTION_RE = /authenticator|身份验证器|身份驗證器|google\s*身份|google\s*验证器|google\s*驗證器|验证器应用|驗證器應用程式|动态码|动态验证码|動態碼|verification code from.*app|6[- ]digit|one[- ]time code|\btotp\b|驗證碼應用程式|認證碼應用程式|認証システム|認証アプリ|オーセンティケータ/i;
+const RECOVERY_OPTION_RE = /recovery email|辅助邮箱|輔助電子郵件|备用邮箱|确认.*邮箱|確認.*電子郵件|再設定用のメールアドレス/i;
+const UNAVAILABLE_OPTION_RE = /currently unavailable|unavailable|不可用|無法使用|目前无法使用|目前無法使用|利用できません/i;
 const SIGNIN_REJECTED_URL_RE = /accounts\.google\.com\/(?:v3\/)?signin\/rejected\b/i;
 const CONSENT_URL_RE = /accounts\.google\.com\/(signin\/oauth\/(?:v\d+\/)?(?:consent|consentsummary|firstparty\/nativeapp|id)|signin\/oauth\/legacy\/consent)/i;
 const LOGGED_IN_HOST_PATH_RE = /^(myaccount\.google\.com|mail\.google\.com\/mail|console\.cloud\.google\.com)/i;
@@ -32,6 +39,7 @@ const RECOVERY_ID_RE = /knowledge-preregistered-email|recovery/i;
 const RECOVERY_NAME_RE = /辅助邮箱|recovery email|确认.*邮箱|备用邮箱|再設定用のメールアドレス/i;
 
 const GOOGLE_EMAIL_PATH_RE = /\/signin\/(?:v2\/|v3\/)?identifier\b|\/ServiceLogin\b|\/AddSession\b/i;
+const CONFIRM_IDENTIFIER_PATH_RE = /\/signin\/(?:v2\/|v3\/)?confirmidentifier\b/i;
 const GENERIC_EMAIL_PATH_RE = /(?:^|\/|-|_)(identifier|login|signin)(?:$|\/|-|_)/i;
 const EMAIL_STRONG_ID_RE = /^(identifierId|identifier)$/i;
 const EMAIL_ID_RE = /identifierId|email|username|login|account/i;
@@ -107,7 +115,7 @@ function classifyPageEdits(snapshot) {
       continue;
     }
 
-    if (TOTP_ID_RE.test(autoId) || TOTP_NAME_RE.test(name)) {
+    if (!/securityKeyOtp/i.test(autoId) && (TOTP_ID_RE.test(autoId) || TOTP_NAME_RE.test(name))) {
       if (!totpEdit) totpEdit = e;
       continue;
     }
@@ -179,16 +187,63 @@ function detectPageAction(snapshot, creds, doneSteps = new Set()) {
   const title = String(snapshot.title || "");
   const rawEdits = Array.isArray(snapshot.edits) ? snapshot.edits : [];
 
-  // 1. 严格安全边界：遇到人机验证码 / 手机验证 / Google 拒绝验证立即暂停（只匹配剥离 query 的 hostPath/pathname）
+  // 1. 严格安全边界：遇到人机验证码 / 硬性手机扫码验证 / Google 拒绝验证立即暂停（只匹配剥离 query 的 hostPath/pathname）
   if (SIGNIN_REJECTED_URL_RE.test(hostPath)) {
     return { action: "pause_captcha", reason: "Google 拒绝了本次身份验证（无法验证当前环境/设备），已停止自动操作，请在浏览器中手动处理。" };
   }
   if (
-    CAPTCHA_URL_RE.test(pathname) ||
+    HARD_PAUSE_URL_RE.test(pathname) ||
     CAPTCHA_TEXT_RE.test(title) ||
     rawEdits.some((e) => CAPTCHA_TEXT_RE.test(String(e?.name || "")) || CAPTCHA_TEXT_RE.test(String(e?.autoId || "")))
   ) {
     return { action: "pause_captcha", reason: "检测到验证环节，已暂停自动填表，请在 Chrome 中手动完成。" };
+  }
+
+  const buttons = Array.isArray(snapshot.buttons) ? snapshot.buttons : [];
+  const options = Array.isArray(snapshot.options) ? snapshot.options : [];
+  const canFallback2sv = Boolean(creds?.hasTotp || creds?.recoveryEmail);
+  const findTryOtherTarget = () => {
+    const btn = buttons.find((b) => TRY_ANOTHER_WAY_RE.test(String(b?.name || "")));
+    if (btn) return { action: "click_button", buttonIndex: btn.index, label: String(btn.name || "试试其他方式").trim() };
+    const opt = options.find((o) => TRY_ANOTHER_WAY_RE.test(String(o?.name || "")) && !UNAVAILABLE_OPTION_RE.test(String(o?.name || "")));
+    if (opt) return { action: "click_option", optionIndex: opt.index, label: String(opt.name || "试试其他方式").trim() };
+    return null;
+  };
+
+  // 1.2 可切换 2SV 挑战页（设备弹窗/Passkey/安全密钥/短信）：存有 2FA 或辅邮时优先自动点击「试试其他方式」
+  if (SWITCHABLE_2SV_URL_RE.test(pathname) || IAP_URL_RE.test(pathname)) {
+    const tryTarget = canFallback2sv && !doneSteps.has("try_another_way") ? findTryOtherTarget() : null;
+    if (tryTarget) {
+      return { ...tryTarget, step: "try_another_way" };
+    }
+    if (doneSteps.has("try_another_way")) {
+      return { action: "idle" };
+    }
+    return { action: "pause_captcha", reason: "检测到手机/设备验证环节，已暂停自动填表，请在浏览器中手动完成。" };
+  }
+
+  // 1.3 验证方式选择页（/challenge/selection）：自动优先勾选 2FA 验证器，其次辅助邮箱
+  if (SELECTION_URL_RE.test(pathname)) {
+    const findChoice = (re) => {
+      const opt = options.find((o) => re.test(String(o?.name || "")) && !UNAVAILABLE_OPTION_RE.test(String(o?.name || "")));
+      if (opt) return { action: "click_option", optionIndex: opt.index, label: String(opt.name || "").trim() };
+      const btn = buttons.find((b) => re.test(String(b?.name || "")) && !UNAVAILABLE_OPTION_RE.test(String(b?.name || "")));
+      if (btn) return { action: "click_button", buttonIndex: btn.index, label: String(btn.name || "").trim() };
+      return null;
+    };
+    if (creds?.hasTotp && !doneSteps.has("select_totp")) {
+      const hit = findChoice(TOTP_OPTION_RE);
+      if (hit) return { ...hit, step: "select_totp" };
+    }
+    if (creds?.recoveryEmail && !doneSteps.has("select_recovery")) {
+      const hit = findChoice(RECOVERY_OPTION_RE);
+      if (hit) return { ...hit, step: "select_recovery" };
+    }
+    if (canFallback2sv && !doneSteps.has("more_ways")) {
+      const moreTarget = findTryOtherTarget();
+      if (moreTarget) return { ...moreTarget, step: "more_ways" };
+    }
+    return { action: "idle" };
   }
 
   const { edits, pwdEdit, totpEdit, recoveryEdit, emailEdit } = classifyPageEdits(snapshot);
@@ -197,7 +252,6 @@ function detectPageAction(snapshot, creds, doneSteps = new Set()) {
 
   // 1.5 Google 付款中心重新验证提示页（/gp/w/home/reauthprompt）：自动点击「验证是您本人」
   if (PAYMENTS_REAUTH_URL_RE.test(hostPath) && !doneSteps.has("payments_reauth")) {
-    const buttons = Array.isArray(snapshot.buttons) ? snapshot.buttons : [];
     const verifyBtn = buttons.find((b) => PAYMENTS_REAUTH_BTN_RE.test(String(b?.name || "").trim()));
     if (verifyBtn) {
       return {
@@ -207,6 +261,16 @@ function detectPageAction(snapshot, creds, doneSteps = new Set()) {
         label: String(verifyBtn.name || "验证是您本人").trim(),
       };
     }
+  }
+
+  // 1.6 会话过期重登确认页（/v3/signin/confirmidentifier）：无输入框，自动点击「下一步 / Next」
+  if (CONFIRM_IDENTIFIER_PATH_RE.test(pathname) && edits.length === 0 && !doneSteps.has("confirm_identifier") && submitBtn) {
+    return {
+      action: "click_button",
+      step: "confirm_identifier",
+      buttonIndex: submitBtn.index,
+      label: String(submitBtn.name || "下一步").trim(),
+    };
   }
 
   // 2. 已到达 OAuth 授权确认页、Google 主页或付款中心目标页（严格按 hostPath 判定，防止 continue=myaccount 误触发）
@@ -596,7 +660,28 @@ function createAutofillService({ getCredentialsForAccount, getProfileDirForAccou
           });
           if (currentWatcher.stopped || watcher !== currentWatcher) return;
           const btnLabel = decision.label || clickRes?.targetName || "确认按钮";
-          currentWatcher.lastMessage = `✓ 已自动点击「${btnLabel}」，等待进入身份校验页…`;
+          currentWatcher.lastMessage = `✓ 已自动点击「${btnLabel}」，等待页面跳转…`;
+          emitStatus({
+            active: true,
+            accountId: currentWatcher.accountId,
+            phase: "filled",
+            step: decision.step,
+            message: currentWatcher.lastMessage,
+          });
+          currentWatcher.timer = setTimeout(tick, 1400);
+          return;
+        }
+
+        if (decision.action === "click_option") {
+          currentWatcher.doneSteps.add(decision.step);
+          const clickRes = await sendWorker({
+            cmd: "click_option",
+            profileDir: currentWatcher.profileDir,
+            optionIndex: decision.optionIndex,
+          });
+          if (currentWatcher.stopped || watcher !== currentWatcher) return;
+          const optLabel = decision.label || clickRes?.targetName || "2FA 验证选项";
+          currentWatcher.lastMessage = `✓ 已自动选择「${optLabel}」，等待进入验证码页…`;
           emitStatus({
             active: true,
             accountId: currentWatcher.accountId,

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.13.1
+
+### Quality, Automation Reliability & UI Polish — 4-Style Quota Visualization + Full-Chain 2FA Auto-Selection + Payment Close Popup Fix + Offscreen Window Guard
+- **4 Switchable Quota Visualization Styles + Gemini Gradient Label** (`desktop/settings.cjs`, `src/renderer/usage.js`, `src/renderer/styles.css`, `src/renderer/index.html`, `src/renderer/renderer.js`, `src/renderer/i18n.js`):
+  - Upgraded the quota column from 2 combined tracks to **4 switchable styles** (cycle pill right on the table header + 4-way selector in `视图`), defaulting to **A (`grid_2x2` 四格条)**: independent Claude & Gemini `5h` and `周` bars side-by-side (`bars_4` 4独立条 / `rings` 4环仪 / `blocks` 5格块 also one click away, persisted in `settings.json`).
+  - Styled the `Gemini` label with the official Gemini multi-stop blue→indigo→violet→teal gradient across both light and dark themes while keeping low/stale semantic colors clearly distinguishable.
+- **Family Carpool Workbench Default Tab & Data Integrity Fixes** (`desktop/family-carpool.cjs`, `desktop/profile-probe.cjs`, `desktop/store.cjs`, `desktop/main.cjs`, `src/renderer/index.html`, `src/renderer/renderer.js`):
+  - Changed the Family Carpool Workbench default mother filter from `被封 Ultra` to **`可用 Ultra`** (`available_ultra`), excluding inherited `familyRole === "member"` Ultra seats and sorting healthy open mothers first.
+  - Fixed `parseFamilyDetailsPage` + `probeMotherStatus` missing `isManager` detection (which previously mis-tagged verified Ultra managers as `"member"` when probing family status).
+  - Fixed `handleSaveAccount` + `store.cjs` clamping unknown `familyRemainingSlots` (`null` → `-1` → `0` "已满员") whenever an account was edited.
+  - Fixed `closeSingleChildPaymentGuarded` checking `!res.signedIn` instead of `res.status === "not_signed_in"` (eliminating redundant double runs) and added pre-probe auto-login when `autoLogin` is enabled on brand-new profiles without a local Profile directory yet.
+  - Fixed `parseTermsPage` English effective date shifting back 1 day in UTC+8 due to `.toISOString()`.
+- **Full-Chain 2FA Auto-Selection & Expired-Session Auto-Login Fixes** (`desktop/auto-oauth.cjs`, `desktop/autofill.cjs`, `desktop/autofill-helper.ps1`, `desktop/profile-probe.cjs`):
+  - Unified option DOM collection (`collectOptions()`) between `SNAPSHOT_EXPR` and `clickOptionInPage` so off-viewport slid-out Google SPA steps and `aria-hidden` wrappers can no longer shift click indices.
+  - Captured and prioritized Google's language-independent `data-challengetype="6"` (TOTP Authenticator) and `"12"` (Recovery Email), skipped `aria-disabled` / `data-challengeunavailable` options, broadened zh/en/ja/tw Authenticator regexes, and added hydration click retry + hidden `更多验证方法` expansion.
+  - Enabled automatic `试试其他方式 / Try another way` switching on switchable 2SV pages (`dp`, `pk`, `webauthn`, `az`, `sk`, `skotp`, `wa`, `ipp`, `ootp`) when TOTP/recovery credentials are saved, while strictly preserving immediate `manual_required` guards for CAPTCHA, `iap/qrcode`, `uplevelingstep`, and `idvreenable`.
+  - Added `/v3/signin/confirmidentifier` auto-click (`下一步 / Next`) across background OAuth/login, foreground UIA auto-fill, and payment reauth; excluded `securityKeyOtpInputId` (`g.co/sc`) from TOTP inputs; upgraded `autofill-helper.ps1` to capture UIA `Hyperlink` / `ListItem` options and support `msedge.exe` / `brave.exe`.
+- **Payment Profile Closing Modal & Independent Popup Flow Hardening** (`desktop/profile-probe.cjs`):
+  - Added automatic detection and clicking of Google's pre-popup `验证是您本人（系统会打开一个新窗口供您登录）` modal (`findCloseReauthModalButton`) before waiting for the independent `accounts.google.com` reauth popup.
+  - Added `--disable-popup-blocking`, `Page.bringToFront`, and `Emulation.setFocusEmulationEnabled` on both the settings page and independent reauth popup; stopped blocking on `readyState === "interactive"` before `embedded_settings` expands; expanded `parseWipeoutDialogState` to match Google's live Chinese/English active-subscription block text; prevented `parsePaymentProfileDetails` from swallowing `"账号类型"` when country is still hydrating.
+- **Root-Fixed Offscreen Browser Window Placement (`-2400,-2400`)** (`desktop/browser.cjs`, `desktop/auto-oauth.cjs`, `desktop/profile-probe.cjs`, `desktop/default-chrome.cjs`, `desktop/main.cjs`):
+  - Automatically cleans offscreen `window_placement` / `window_placement_popup` coordinates (`left: -2400, top: -2400`) written by offscreen probe/login sessions immediately upon exit, before every foreground launch (with explicit primary-screen `--window-position` fallback), and during default-browser hot-swap (`copyLoginStateTree`), while preserving legitimate multi-monitor positions.
+- **Additional Stability Fixes** (`desktop/profile-probe.cjs`, `desktop/antigravity-switch.cjs`, `desktop/credits-probe.cjs`):
+  - Forwarded `edgePath` / `bravePath` across all 6 offscreen probe functions and made `sess.close()` idempotent; switched `antigravity-switch` to a live `getDefaultChromeManager` getter so changing default browser target takes effect without restarting; wrapped `credits-probe` WebSocket handshake inside `try / finally` so connection errors never leak background browser processes.
+
 ## v0.13.0
 
 ### Major Release — Family Carpool Workbench + Flow & Colab Credits Probe + Wave B Multi-Browser / Tiling / Proxy Failover

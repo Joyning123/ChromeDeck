@@ -25,7 +25,8 @@ const LOGGED_OUT_INTRO_TEXT_RE = /create an account|create a google account|创�
 const CAPTCHA_URL_RE = /challenge\/(recaptcha|bc)|captcha|turnstile|arkoselabs|hcaptcha/i;
 const CAPTCHA_TEXT_RE = /verify you are human|i['’]?m not a robot|type the text you hear or see|输入您看到的文字|输入图中|图形验证|图片验证|人机验证|ロボットではない/i;
 
-const PHONE_OR_QR_URL_RE = /challenge\/(iap|ipp|az|ootp|sk|pwd_reset|sq|wa)|speedbump\/idvreenable|uplevelingstep/i;
+const HARD_PHONE_OR_QR_URL_RE = /challenge\/(iap\/qrcode|pwd_reset|sq)|speedbump\/idvreenable|uplevelingstep/i;
+const IAP_URL_RE = /challenge\/iap\b/i;
 const PHONE_OR_QR_TEXT_RE = /scan the qr code|扫描二维码|掃描 QR 碼|确认您不是机器人|enter a phone number|输入电话号码|輸入電話號碼|get a verification code.*phone|短信验证码|文字讯息|phone number to verify|verify your phone|验证您的手机|驗證您的手機|電話番号を入力/i;
 
 const DISABLED_URL_RE = /disabled\/explanation|v3\/signin\/rejected|signin\/rejected/i;
@@ -40,10 +41,12 @@ const CONSENT_EXACT_URL_RE = /accounts\.google\.com\/signin\/oauth\/((v\d+\/)?(c
 const CONSENT_URL_RE = /accounts\.google\.com\/(signin\/oauth\/((v\d+\/)?(consent|consentsummary|firstparty\/nativeapp|id|warning)|legacy\/consent)|o\/oauth2\/(v2\/)?auth\/oauthchooseaccount)/i;
 const CHOOSER_URL_RE = /accountchooser|oauthchooseaccount/i;
 const SELECTION_URL_RE = /challenge\/selection/i;
-const DEVICE_PROMPT_URL_RE = /challenge\/(dp|pk|webauthn)/i;
+const SWITCHABLE_2SV_URL_RE = /challenge\/(dp|pk|webauthn|az|sk|skotp|wa|ipp|ootp)/i;
+const PHONE_CHALLENGE_URL_RE = /challenge\/(iap|ipp|ootp)/i;
 const TOTP_URL_RE = /challenge\/totp/i;
 const RECOVERY_URL_RE = /challenge\/kpe/i;
 const PASSWORD_URL_RE = /challenge\/pwd|signin\/(v2\/|v3\/)?sl\/pwd/i;
+const CONFIRM_IDENTIFIER_URL_RE = /signin\/(v2\/|v3\/)?confirmidentifier/i;
 const EMAIL_URL_RE = /signin\/(v2\/|v3\/)?identifier|ServiceLogin|AddSession/i;
 const SPEEDBUMP_URL_RE = /speedbump\/(gaplustos|changepassword|passkey)|passkeyenrollment|gds\.google\.com|signin\/newfeatures|interstitials|verification\/selfie\/precollection/i;
 
@@ -51,10 +54,35 @@ const NEXT_BTN_RE = /^(下一步|Next|次へ|繼續|继续|Continue)$/i;
 const CONSENT_APPROVE_BTN_RE = /^(继续|繼續|允许|允許|登录|登入|Continue|Allow|Sign in|続行|許可|ログイン)$/i;
 const DISMISS_BTN_RE = /^(以后再说|以後再說|以后再设置|暂不|暫不|暂不设置|跳过|跳過|不用了|稍后再说|稍後再說|Not now|Maybe later|Remind me later|Skip|No,?\s*thanks|Cancel|後で|スキップ|今はしない)$/i;
 const INTERSTITIAL_ACCEPT_BTN_RE = /^(我了解|我瞭解|接受|确认|確認|继续|繼續|I understand|Accept|Confirm|Continue|同意する|続行|確認)$/i;
-const TRY_ANOTHER_WAY_RE = /试试其他方式|試試其他方式|尝试其他方式|更多验证方法|更多驗證方法|try another way|more ways to verify|別の方法を試す/i;
+const TRY_ANOTHER_WAY_RE = /试试其他方式|試試其他方式|尝试其他方式|改用其他方式|使用其他方式|其他验证方式|其他驗證方式|更多验证方法|更多驗證方法|try another way|use another (?:way|method)|more ways to verify|other ways to sign in|別の方法を試す|別の方法/i;
 
-const TOTP_OPTION_RE = /authenticator|身份验证器|身份驗證器|google 身份|动态码|驗證碼應用程式|認証システム/i;
+const TOTP_OPTION_RE = /authenticator|身份验证器|身份驗證器|google\s*身份|google\s*验证器|google\s*驗證器|验证器应用|驗證器應用程式|动态码|动态验证码|動態碼|verification code from.*app|6[- ]digit|one[- ]time code|\btotp\b|驗證碼應用程式|認證碼應用程式|認証システム|認証アプリ|オーセンティケータ/i;
 const RECOVERY_OPTION_RE = /recovery email|辅助邮箱|輔助電子郵件|备用邮箱|确认.*邮箱|確認.*電子郵件|再設定用のメールアドレス/i;
+const UNAVAILABLE_OPTION_RE = /currently unavailable|unavailable|不可用|無法使用|目前无法使用|目前無法使用|利用できません/i;
+
+function isOptionAvailable(opt) {
+  if (!opt) return false;
+  if (opt.unavailable) return false;
+  return !UNAVAILABLE_OPTION_RE.test(String(opt.text || ""));
+}
+
+function findTotpOption(optionsList) {
+  const list = Array.isArray(optionsList) ? optionsList : [];
+  return (
+    list.find((o) => isOptionAvailable(o) && String(o.challengeType || "") === "6") ||
+    list.find((o) => isOptionAvailable(o) && TOTP_OPTION_RE.test(String(o.text || ""))) ||
+    null
+  );
+}
+
+function findRecoveryOption(optionsList) {
+  const list = Array.isArray(optionsList) ? optionsList : [];
+  return (
+    list.find((o) => isOptionAvailable(o) && String(o.challengeType || "") === "12") ||
+    list.find((o) => isOptionAvailable(o) && RECOVERY_OPTION_RE.test(String(o.text || ""))) ||
+    null
+  );
+}
 
 function parseAutoOAuthUrl(rawUrl) {
   const s = String(rawUrl || "").trim();
@@ -190,15 +218,30 @@ function classifyGooglePage(snapshot, creds, stepCounts = {}, options = {}) {
     return { action: "fail", code: "account_not_found", reason: "Google 找不到该账号邮箱" };
   }
 
-  // 2. 严格安全边界：图形验证码 / reCAPTCHA / 手机验证 / 扫码验证 -> 立即跳过并记入待人工处理
+  // 2. 严格安全边界：图形验证码 / reCAPTCHA / 硬性手机扫码风控 -> 立即跳过并记入待人工处理
   //    所有 URL 匹配严格基于剥离 query 后的 hostPath/pathname，防止 continue=uplevelingstep 等参数误伤邮箱页！
+  //    注：可切换 2SV 挑战页（dp/pk/webauthn/az/sk/wa/ipp/ootp，或含可见「试试其他方式」的非扫码 iap）在存有 2FA/辅邮时，
+  //    交由下方第 6 步自动点击「试试其他方式」切至 2FA，绝不在第 2 步误杀。
+  const canFallback2sv = Boolean(creds?.hasTotp || creds?.recoveryEmail);
+  const hasVisibleTryOther =
+    buttons.some((b) => TRY_ANOTHER_WAY_RE.test(String(b.text || ""))) ||
+    optionsList.some((o) => isOptionAvailable(o) && TRY_ANOTHER_WAY_RE.test(String(o.text || "")));
+  const isSwitchable2svUrl =
+    SWITCHABLE_2SV_URL_RE.test(pathname) ||
+    (IAP_URL_RE.test(pathname) && !HARD_PHONE_OR_QR_URL_RE.test(pathname) && !hasQrCanvasOrImg && canFallback2sv && hasVisibleTryOther);
+  const hasVisibleInput = inputs.some((i) => i.visible);
+  const hasDirectSelectionChallenge =
+    !hasVisibleInput &&
+    optionsList.some((o) => isOptionAvailable(o) && (String(o.challengeType || "") === "6" || String(o.challengeType || "") === "12"));
+
   if (hasRecaptcha || CAPTCHA_URL_RE.test(pathname) || CAPTCHA_TEXT_RE.test(bodyText)) {
     return { action: "manual_required", code: "captcha", reason: "触发图形/人机验证码，已自动跳过" };
   }
   if (
-    PHONE_OR_QR_URL_RE.test(pathname) ||
+    HARD_PHONE_OR_QR_URL_RE.test(pathname) ||
     hasQrCanvasOrImg ||
-    (!TOTP_URL_RE.test(pathname) && !RECOVERY_URL_RE.test(pathname) && !SELECTION_URL_RE.test(pathname) && PHONE_OR_QR_TEXT_RE.test(bodyText))
+    (IAP_URL_RE.test(pathname) && !isSwitchable2svUrl) ||
+    (!TOTP_URL_RE.test(pathname) && !RECOVERY_URL_RE.test(pathname) && !SELECTION_URL_RE.test(pathname) && !isSwitchable2svUrl && !hasDirectSelectionChallenge && PHONE_OR_QR_TEXT_RE.test(bodyText))
   ) {
     return { action: "manual_required", code: "phone_or_qr", reason: "触发手机短信/扫码验证，已自动跳过" };
   }
@@ -221,13 +264,15 @@ function classifyGooglePage(snapshot, creds, stepCounts = {}, options = {}) {
   }
 
   // 4. 账号选择页（严格限定：非登录/校验输入页且当前无可见输入框，绝不误点密码/2FA页顶部的账号邮箱下拉胶囊！）
-  const hasVisibleInput = inputs.some((i) => i.visible);
   const isAuthInputOrChallengePage =
     PASSWORD_URL_RE.test(pathname) ||
     TOTP_URL_RE.test(pathname) ||
     RECOVERY_URL_RE.test(pathname) ||
     SELECTION_URL_RE.test(pathname) ||
-    DEVICE_PROMPT_URL_RE.test(pathname) ||
+    SWITCHABLE_2SV_URL_RE.test(pathname) ||
+    IAP_URL_RE.test(pathname) ||
+    hasDirectSelectionChallenge ||
+    CONFIRM_IDENTIFIER_URL_RE.test(pathname) ||
     EMAIL_URL_RE.test(pathname);
   if (!hasVisibleInput && !isAuthInputOrChallengePage && (CHOOSER_URL_RE.test(pathname) || chooserEmails.length > 0)) {
     const targetEmail = canonicalEmailKey(creds?.email || "");
@@ -241,49 +286,134 @@ function classifyGooglePage(snapshot, creds, stepCounts = {}, options = {}) {
     }
   }
 
-  // 5. 校验方式选择页（/challenge/selection）：优先自动选 TOTP 或辅助邮箱，都没有则跳过
-  if (SELECTION_URL_RE.test(pathname)) {
-    if ((count("select_totp") >= 1 || count("select_recovery") >= 1) && sinceLastActionMs < 8000) {
+  // 4.5 账号确认过渡页（/v3/signin/confirmidentifier）：会话过期重登时只展示邮箱与「下一步/Next」按钮（输入框为 hidden），自动点击进入密码/2FA页
+  if (CONFIRM_IDENTIFIER_URL_RE.test(pathname) && !hasVisibleInput) {
+    const confirmClicks = count("confirm_identifier");
+    if (confirmClicks >= 1 && sinceLastActionMs < (confirmClicks >= 2 ? 8000 : 5000)) {
+      return { action: "wait", reason: "已确认账号身份，等待进入密码/2FA 页…" };
+    }
+    const nextBtn = buttons.find((b) => b.id === "identifierNext" || NEXT_BTN_RE.test(String(b.text || "").trim()));
+    if (nextBtn && confirmClicks < 2) {
+      return {
+        action: "click_button",
+        step: "confirm_identifier",
+        buttonIndex: nextBtn.index,
+        reason: "确认账号重新登录，点击「下一步」",
+      };
+    }
+    if (sameUrlMs < 4000) {
+      return { action: "wait", reason: "等待确认登录页「下一步」按钮加载…" };
+    }
+  }
+
+  // 5. 校验方式选择页（/challenge/selection 或直接渲染 data-challengetype=6/12 选项列表）：优先按 data-challengetype="6"/文案选 TOTP，次选辅助邮箱，支持水合重试 1 次
+  if (SELECTION_URL_RE.test(pathname) || hasDirectSelectionChallenge) {
+    const totpClicks = count("select_totp");
+    const recClicks = count("select_recovery");
+    const moreClicks = count("more_ways");
+    const selClicks = totpClicks + recClicks;
+    if (selClicks >= 1 && sinceLastActionMs < (selClicks >= 2 ? 8000 : 3800)) {
       return { action: "wait", reason: "已点选 2FA/辅邮校验方式，等待页面跳转…" };
+    }
+    if (moreClicks >= 1 && sinceLastActionMs < 3500) {
+      return { action: "wait", reason: "已展开更多验证方式，等待列表刷新…" };
     }
     if (optionsList.length === 0 && sameUrlMs < 4000) {
       return { action: "wait", reason: "等待验证方式列表加载…" };
     }
     if (creds?.hasTotp) {
-      const totpOpt = optionsList.find((o) => TOTP_OPTION_RE.test(String(o.text || "")));
-      if (totpOpt && count("select_totp") < 1) {
-        return { action: "click_option", step: "select_totp", optionIndex: totpOpt.index, reason: "选择 2FA 身份验证器方式" };
+      const totpOpt = findTotpOption(optionsList);
+      if (totpOpt && totpClicks < 2) {
+        return {
+          action: "click_option",
+          step: "select_totp",
+          optionIndex: totpOpt.index,
+          challengeType: String(totpOpt.challengeType || "6"),
+          optionText: String(totpOpt.text || ""),
+          reason: totpClicks === 0 ? "选择 2FA 身份验证器方式" : "重试点击 2FA 身份验证器方式",
+        };
+      }
+      const totpBtn = !totpOpt ? buttons.find((b) => TOTP_OPTION_RE.test(String(b.text || "")) && !UNAVAILABLE_OPTION_RE.test(String(b.text || ""))) : null;
+      if (totpBtn && totpClicks < 2) {
+        return {
+          action: "click_button",
+          step: "select_totp",
+          buttonIndex: totpBtn.index,
+          reason: totpClicks === 0 ? "选择 2FA 身份验证器方式" : "重试点击 2FA 身份验证器方式",
+        };
       }
     }
     if (creds?.recoveryEmail) {
-      const recOpt = optionsList.find((o) => RECOVERY_OPTION_RE.test(String(o.text || "")));
-      if (recOpt && count("select_recovery") < 1) {
-        return { action: "click_option", step: "select_recovery", optionIndex: recOpt.index, reason: "选择辅助邮箱校验方式" };
+      const recOpt = findRecoveryOption(optionsList);
+      if (recOpt && recClicks < 2) {
+        return {
+          action: "click_option",
+          step: "select_recovery",
+          optionIndex: recOpt.index,
+          challengeType: String(recOpt.challengeType || "12"),
+          optionText: String(recOpt.text || ""),
+          reason: recClicks === 0 ? "选择辅助邮箱校验方式" : "重试点击辅助邮箱校验方式",
+        };
+      }
+    }
+    if (canFallback2sv && moreClicks < 1) {
+      const moreBtn = buttons.find((b) => TRY_ANOTHER_WAY_RE.test(String(b.text || "")));
+      if (moreBtn) {
+        return { action: "click_button", step: "more_ways", buttonIndex: moreBtn.index, reason: "展开更多验证方式以查找 2FA" };
+      }
+      const moreOpt = optionsList.find((o) => isOptionAvailable(o) && TRY_ANOTHER_WAY_RE.test(String(o.text || "")));
+      if (moreOpt) {
+        return {
+          action: "click_option",
+          step: "more_ways",
+          optionIndex: moreOpt.index,
+          challengeType: String(moreOpt.challengeType || ""),
+          optionText: String(moreOpt.text || ""),
+          reason: "展开更多验证方式以查找 2FA",
+        };
       }
     }
     return { action: "manual_required", code: "unsupported_challenge", reason: "验证方式列表仅含手机/设备验证，已自动跳过" };
   }
 
-  // 6. 手机设备弹窗 / Passkey 登录页（/challenge/dp, /challenge/pk）：如果有 2FA/辅邮，先等按钮水合并点「试试其他方式」，点完后给足跳转窗口
-  if (DEVICE_PROMPT_URL_RE.test(pathname)) {
-    const canFallback = Boolean(creds?.hasTotp || creds?.recoveryEmail);
-    if (count("try_another_way") >= 1 && sinceLastActionMs < 8000) {
+  // 6. 可切换 2SV 挑战页（设备弹窗 dp、Passkey pk/webauthn、安全密钥 sk/wa、Google 提示 az、短信 ipp/ootp）：
+  //    存有 2FA/辅邮时先等按钮水合并点「试试其他方式」（允许水合重试 1 次），点完给足跳转窗口；无备用凭据或切换失败再安全跳过
+  if (isSwitchable2svUrl) {
+    const tryClicks = count("try_another_way");
+    if (tryClicks >= 1 && sinceLastActionMs < (tryClicks >= 2 ? 8000 : 3800)) {
       return { action: "wait", reason: "已点击「试试其他方式」，等待切换至 2FA/辅邮选择页…" };
     }
-    if (canFallback && count("try_another_way") < 1) {
+    if (canFallback2sv && tryClicks < 2) {
       const tryOtherBtn = buttons.find((b) => TRY_ANOTHER_WAY_RE.test(String(b.text || "")));
       if (tryOtherBtn) {
-        return { action: "click_button", step: "try_another_way", buttonIndex: tryOtherBtn.index, reason: "切换至「试试其他方式」改用 2FA/辅邮" };
+        return {
+          action: "click_button",
+          step: "try_another_way",
+          buttonIndex: tryOtherBtn.index,
+          reason: tryClicks === 0 ? "切换至「试试其他方式」改用 2FA/辅邮" : "重试点击「试试其他方式」改用 2FA/辅邮",
+        };
       }
-      const tryOtherOpt = optionsList.find((o) => TRY_ANOTHER_WAY_RE.test(String(o.text || "")));
+      const tryOtherOpt = optionsList.find((o) => isOptionAvailable(o) && TRY_ANOTHER_WAY_RE.test(String(o.text || "")));
       if (tryOtherOpt) {
-        return { action: "click_option", step: "try_another_way", optionIndex: tryOtherOpt.index, reason: "切换至「试试其他方式」改用 2FA/辅邮" };
+        return {
+          action: "click_option",
+          step: "try_another_way",
+          optionIndex: tryOtherOpt.index,
+          challengeType: String(tryOtherOpt.challengeType || ""),
+          optionText: String(tryOtherOpt.text || ""),
+          reason: tryClicks === 0 ? "切换至「试试其他方式」改用 2FA/辅邮" : "重试点击「试试其他方式」改用 2FA/辅邮",
+        };
       }
       if (sameUrlMs < 4000) {
         return { action: "wait", reason: "等待「试试其他方式」按钮渲染…" };
       }
     }
-    return { action: "manual_required", code: "device_prompt", reason: "触发设备弹窗/通行密钥验证，已自动跳过" };
+    const isPhoneChallenge = PHONE_CHALLENGE_URL_RE.test(pathname);
+    return {
+      action: "manual_required",
+      code: isPhoneChallenge ? "phone_or_qr" : "device_prompt",
+      reason: isPhoneChallenge ? "触发手机短信/扫码验证，已自动跳过" : "触发设备弹窗/通行密钥验证，已自动跳过",
+    };
   }
 
   // 7. 辅助邮箱校验页（/challenge/kpe）
@@ -309,10 +439,10 @@ function classifyGooglePage(snapshot, creds, stepCounts = {}, options = {}) {
     };
   }
 
-  // 8. 2FA 动态码校验页（/challenge/totp）：严禁抢占 identifierId / email 输入框
+  // 8. 2FA 动态码校验页（/challenge/totp）：严禁抢占 identifierId / email 或 g.co/sc 安全密钥一次性码输入框
   const totpInput =
-    inputs.find((i) => i.visible && !isStrongEmailInput(i) && /\b(totpPin|idvPin|totp|2fa|otp)\b/i.test(i.id + " " + i.name + " " + i.ariaLabel)) ||
-    (TOTP_URL_RE.test(pathname) ? inputs.find((i) => i.visible && i.type !== "password" && !isStrongEmailInput(i)) : null);
+    inputs.find((i) => i.visible && !isStrongEmailInput(i) && !/securityKeyOtp/i.test(i.id || "") && /\b(totpPin|idvPin|totp|2fa|otp)\b/i.test(i.id + " " + i.name + " " + i.ariaLabel)) ||
+    (TOTP_URL_RE.test(pathname) ? inputs.find((i) => i.visible && i.type !== "password" && !isStrongEmailInput(i) && !/securityKeyOtp/i.test(i.id || "")) : null);
   if (totpInput) {
     if (!creds?.hasTotp) {
       return { action: "manual_required", code: "missing_totp", reason: "需要 2FA 验证码，但该账号未保存 2FA 密钥" };
@@ -529,6 +659,9 @@ async function gracefulCloseBrowser(port, browser, profileDir) {
   if (browser.isProfileRunning(profileDir)) {
     try { await browser.closeProfile(profileDir); } catch { /* ignore */ }
   }
+  if (typeof browser.sanitizeOffscreenWindowPlacement === "function") {
+    try { browser.sanitizeOffscreenWindowPlacement(profileDir); } catch { /* ignore */ }
+  }
 }
 
 const COLLECT_BUTTONS_SNIPPET = `
@@ -573,6 +706,53 @@ const COLLECT_BUTTONS_SNIPPET = `
     }
     return all[fallbackIdx] || vis[0] || null;
   };
+  const collectOptions = () => {
+    const entries = [];
+    const claimedRoots = [];
+    const isUnavailable = (el, host) => {
+      const check = (n) => Boolean(n && (n.disabled || n.getAttribute("aria-disabled") === "true" || n.getAttribute("data-challengeunavailable") === "true"));
+      return check(el) || check(host) || Boolean(el.closest && el.closest("[aria-disabled='true'], [data-challengeunavailable='true']"));
+    };
+    // 1) 优先采集带 data-challengetype 的官方验证方式项（避免外层 li 与内层 div[role=link] 重复计数）
+    const challengeNodes = Array.from(document.querySelectorAll("[data-challengetype]")).filter((el) => {
+      if (!isVis(el)) return false;
+      return !Array.from(el.querySelectorAll("[data-challengetype]")).some(isVis);
+    });
+    for (const host of challengeNodes) {
+      const role = String(host.getAttribute("role") || "").toLowerCase();
+      const selfClickable = host.tagName === "BUTTON" || host.tagName === "A" || role === "link" || role === "button" || host.tabIndex >= 0;
+      const innerClickable = !selfClickable ? host.querySelector("[role='link'], [role='button'], button, a, [tabindex='0']") : null;
+      const target = (innerClickable && isVis(innerClickable)) ? innerClickable : host;
+      const text = String(host.innerText || target.innerText || host.getAttribute("aria-label") || target.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim().slice(0, 160);
+      entries.push({
+        el: target,
+        host,
+        challengeType: String(host.getAttribute("data-challengetype") || "").trim(),
+        unavailable: isUnavailable(target, host),
+        text,
+      });
+      claimedRoots.push(host);
+    }
+    // 2) 补充非 data-challengetype 的可见链接/列表选项（如「试试其他方式」「更多验证方法」），跳过已被上面覆盖的嵌套节点
+    const extraNodes = Array.from(document.querySelectorAll("[role='link'], li [role='button'], ul li button")).filter((el) => {
+      if (!isVis(el)) return false;
+      for (const root of claimedRoots) {
+        if (root === el || root.contains(el) || el.contains(root)) return false;
+      }
+      return true;
+    });
+    const dedupExtra = extraNodes.filter((el) => !extraNodes.some((other) => other !== el && el.contains(other)));
+    for (const el of dedupExtra) {
+      entries.push({
+        el,
+        host: el,
+        challengeType: "",
+        unavailable: isUnavailable(el, el),
+        text: String(el.innerText || el.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim().slice(0, 160),
+      });
+    }
+    return entries;
+  };
   const findLiveNextButtonForStep = (step, fallbackIdx) => {
     const btns = collectButtons();
     const wrapMap = { email: "identifierNext", password: "passwordNext", totp: "totpNext" };
@@ -614,10 +794,12 @@ const SNAPSHOT_EXPR = `(() => {
   const chooserEmails = chooserNodes.map((el) => ({
     email: String(el.getAttribute("data-identifier") || el.getAttribute("data-email") || "").trim(),
   })).filter((x) => x.email);
-  const optNodes = Array.from(document.querySelectorAll("[data-challengetype], [role='link'], li [role='button'], ul li button")).filter(isVis);
-  const options = optNodes.map((el, index) => ({
+  const optEntries = collectOptions();
+  const options = optEntries.map((item, index) => ({
     index,
-    text: String(el.innerText || el.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim().slice(0, 120),
+    challengeType: item.challengeType,
+    unavailable: item.unavailable,
+    text: item.text,
   }));
   const errNodes = Array.from(document.querySelectorAll("[aria-live='assertive'], [aria-live='polite'], [jsname='B34EJ'], .o6cuMc, .Ekjuhf, [role='alert']")).filter(isVis);
   const errorText = errNodes.map((el) => String(el.innerText || "").trim()).filter(Boolean).join(" | ").slice(0, 400);
@@ -767,7 +949,8 @@ async function fillAndSubmitInPage(pageClient, inputIndex, value, buttonIndex, s
   return true;
 }
 
-async function clickButtonInPage(pageClient, buttonIndex, checkBoxes = false) {
+async function clickButtonInPage(pageClient, buttonIndex, checkBoxes = false, hint = {}) {
+  const stepJson = JSON.stringify(String(hint?.step || ""));
   if (checkBoxes) {
     const boxRects = await evalInPage(
       pageClient,
@@ -788,11 +971,29 @@ async function clickButtonInPage(pageClient, buttonIndex, checkBoxes = false) {
       }
     }
   }
+  const pickButtonSnippet = `
+    const pickTargetButton = () => {
+      const btns = collectButtons();
+      const step = ${stepJson};
+      if (step === "try_another_way" || step === "more_ways") {
+        const re = /试试其他方式|試試其他方式|尝试其他方式|改用其他方式|使用其他方式|其他验证方式|其他驗證方式|更多验证方法|更多驗證方法|try another way|use another (?:way|method)|more ways to verify|other ways to sign in|別の方法を試す|別の方法/i;
+        const hit = btns.find((el) => re.test(String(el.innerText || el.value || el.getAttribute("aria-label") || "")));
+        if (hit) return hit;
+      }
+      if (step === "select_totp") {
+        const re = /authenticator|身份验证器|身份驗證器|google\\s*身份|google\\s*验证器|google\\s*驗證器|验证器应用|驗證器應用程式|动态码|动态验证码|動態碼|verification code from.*app|6[- ]digit|one[- ]time code|\\btotp\\b|驗證碼應用程式|認證碼應用程式|認証システム|認証アプリ|オーセンティケータ/i;
+        const hit = btns.find((el) => re.test(String(el.innerText || el.value || el.getAttribute("aria-label") || "")));
+        if (hit) return hit;
+      }
+      return btns[${Number(buttonIndex)}] || null;
+    };
+  `;
   const btnRect = await evalInPage(
     pageClient,
     `(() => {
       ${COLLECT_BUTTONS_SNIPPET}
-      const b = collectButtons()[${Number(buttonIndex)}];
+      ${pickButtonSnippet}
+      const b = pickTargetButton();
       if (!b) return null;
       b.scrollIntoView({ block: "center", inline: "center" });
       const r = b.getBoundingClientRect();
@@ -801,12 +1002,13 @@ async function clickButtonInPage(pageClient, buttonIndex, checkBoxes = false) {
   );
   await sleep(80);
   const clicked = await dispatchRealClick(pageClient, btnRect);
-  if (!clicked) {
+  if (!clicked || hint?.alsoDomClick) {
     await evalInPage(
       pageClient,
       `(() => {
         ${COLLECT_BUTTONS_SNIPPET}
-        const b = collectButtons()[${Number(buttonIndex)}];
+        ${pickButtonSnippet}
+        const b = pickTargetButton();
         if (b) b.click();
       })()`,
     );
@@ -841,41 +1043,73 @@ async function clickChooserEmailInPage(pageClient, email) {
   }
 }
 
-async function clickOptionInPage(pageClient, optionIndex) {
+async function clickOptionInPage(pageClient, optionIndex, hint = {}) {
+  const stepJson = JSON.stringify(String(hint?.step || ""));
+  const ctJson = JSON.stringify(String(hint?.challengeType || ""));
+  const textJson = JSON.stringify(String(hint?.text || ""));
+  const pickOptionSnippet = `
+    const pickTargetOption = () => {
+      const items = collectOptions();
+      const avail = items.filter((o) => !o.unavailable);
+      const wantCt = ${ctJson};
+      const step = ${stepJson};
+      const wantText = ${textJson};
+      if (wantCt) {
+        const byCt = avail.find((o) => o.challengeType === wantCt);
+        if (byCt) return byCt;
+      }
+      if (step === "select_totp") {
+        const byCt6 = avail.find((o) => o.challengeType === "6");
+        if (byCt6) return byCt6;
+        const re = /authenticator|身份验证器|身份驗證器|google\\s*身份|google\\s*验证器|google\\s*驗證器|验证器应用|驗證器應用程式|动态码|动态验证码|動態碼|verification code from.*app|6[- ]digit|one[- ]time code|\\btotp\\b|驗證碼應用程式|認證碼應用程式|認証システム|認証アプリ|オーセンティケータ/i;
+        const byRe = avail.find((o) => re.test(o.text));
+        if (byRe) return byRe;
+      }
+      if (step === "select_recovery") {
+        const byCt12 = avail.find((o) => o.challengeType === "12");
+        if (byCt12) return byCt12;
+        const re = /recovery email|辅助邮箱|輔助電子郵件|备用邮箱|确认.*邮箱|確認.*電子郵件|再設定用のメールアドレス/i;
+        const byRe = avail.find((o) => re.test(o.text));
+        if (byRe) return byRe;
+      }
+      if (step === "try_another_way" || step === "more_ways") {
+        const re = /试试其他方式|試試其他方式|尝试其他方式|改用其他方式|使用其他方式|其他验证方式|其他驗證方式|更多验证方法|更多驗證方法|try another way|use another (?:way|method)|more ways to verify|other ways to sign in|別の方法を試す|別の方法/i;
+        const byRe = avail.find((o) => re.test(o.text));
+        if (byRe) return byRe;
+      }
+      if (wantText) {
+        const byTxt = avail.find((o) => o.text === wantText);
+        if (byTxt) return byTxt;
+      }
+      return items[${Number(optionIndex)}] || null;
+    };
+  `;
   const rect = await evalInPage(
     pageClient,
     `(() => {
-      const isVis = (el) => {
-        if (!el) return false;
-        const st = window.getComputedStyle(el);
-        if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 1 && r.height > 1;
-      };
-      const optNodes = Array.from(document.querySelectorAll("[data-challengetype], [role='link'], li [role='button'], ul li button")).filter(isVis);
-      const hit = optNodes[${Number(optionIndex)}];
-      if (!hit) return null;
-      hit.scrollIntoView({ block: "center", inline: "center" });
-      const r = hit.getBoundingClientRect();
+      ${COLLECT_BUTTONS_SNIPPET}
+      ${pickOptionSnippet}
+      const hit = pickTargetOption();
+      if (!hit || !hit.el) return null;
+      hit.el.scrollIntoView({ block: "center", inline: "center" });
+      const r = hit.el.getBoundingClientRect();
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`,
   );
   await sleep(80);
   const clicked = await dispatchRealClick(pageClient, rect);
-  if (!clicked) {
+  if (!clicked || hint?.alsoDomClick) {
     await evalInPage(
       pageClient,
       `(() => {
-        const isVis = (el) => {
-          if (!el) return false;
-          const st = window.getComputedStyle(el);
-          if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
-          const r = el.getBoundingClientRect();
-          return r.width > 1 && r.height > 1;
-        };
-        const optNodes = Array.from(document.querySelectorAll("[data-challengetype], [role='link'], li [role='button'], ul li button")).filter(isVis);
-        const hit = optNodes[${Number(optionIndex)}];
-        if (hit) hit.click();
+        ${COLLECT_BUTTONS_SNIPPET}
+        ${pickOptionSnippet}
+        const hit = pickTargetOption();
+        if (hit && hit.el) {
+          hit.el.focus && hit.el.focus();
+          hit.el.click();
+          if (hit.host && hit.host !== hit.el) hit.host.click();
+        }
       })()`,
     );
   }
@@ -1193,9 +1427,13 @@ function createAutoOAuthController({
           continue;
         }
         if (decision.action === "click_button") {
-          stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
+          const nextCount = (stepCounts[decision.step] || 0) + 1;
+          stepCounts[decision.step] = nextCount;
           lastAction = { step: decision.step, url: snap.url, at: Date.now() };
-          await clickButtonInPage(pageClient, decision.buttonIndex, false);
+          await clickButtonInPage(pageClient, decision.buttonIndex, false, {
+            step: decision.step,
+            alsoDomClick: nextCount >= 2,
+          });
           await sleep(1200);
           continue;
         }
@@ -1207,9 +1445,15 @@ function createAutoOAuthController({
           continue;
         }
         if (decision.action === "click_option") {
-          stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
+          const nextCount = (stepCounts[decision.step] || 0) + 1;
+          stepCounts[decision.step] = nextCount;
           lastAction = { step: decision.step, url: snap.url, at: Date.now() };
-          await clickOptionInPage(pageClient, decision.optionIndex);
+          await clickOptionInPage(pageClient, decision.optionIndex, {
+            step: decision.step,
+            challengeType: decision.challengeType || "",
+            text: decision.optionText || "",
+            alsoDomClick: nextCount >= 2,
+          });
           await sleep(1200);
           continue;
         }

@@ -145,64 +145,65 @@ async function probeFlowAndColab({
     startUrl: "about:blank",
   });
 
-  const ws = new WebSocket(sess.pageWs);
-  await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("CDP 连接超时")), 8000);
-    ws.onopen = () => { clearTimeout(t); resolve(); };
-    ws.onerror = () => { clearTimeout(t); reject(new Error("CDP 连接失败")); };
-  });
-
-  let seq = 1;
-  const pending = new Map();
-  const rpcReqs = new Map();
-  const flowBodies = [];
-
-  const send = (method, params = {}, timeoutMs = 12000) => new Promise((resolve, reject) => {
-    const id = seq++;
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`CDP 超时 (${method})`));
-    }, timeoutMs);
-    pending.set(id, {
-      resolve: (v) => { clearTimeout(timer); resolve(v); },
-      reject: (e) => { clearTimeout(timer); reject(e); },
-    });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-
-  const evalJs = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    return r?.result?.value;
-  };
-
-  ws.onmessage = (ev) => {
-    try {
-      const msg = JSON.parse(String(ev.data || ""));
-      if (msg.id && pending.has(msg.id)) {
-        const { resolve, reject } = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message));
-        else resolve(msg.result);
-        return;
-      }
-      if (msg.method === "Network.responseReceived") {
-        const url = msg.params?.response?.url || "";
-        if (/flow\.google\.com\/.*batchexecute.*rpcids=nzlxg/i.test(url)) {
-          rpcReqs.set(msg.params.requestId, url);
-        }
-      } else if (msg.method === "Network.loadingFinished" && rpcReqs.has(msg.params?.requestId)) {
-        const rid = msg.params.requestId;
-        rpcReqs.delete(rid);
-        flowBodies.push(
-          send("Network.getResponseBody", { requestId: rid }, 6000)
-            .then((b) => String(b?.body || ""))
-            .catch(() => ""),
-        );
-      }
-    } catch { /* ignore */ }
-  };
-
+  let ws = null;
   try {
+    ws = new WebSocket(sess.pageWs);
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("CDP 连接超时")), 8000);
+      ws.onopen = () => { clearTimeout(t); resolve(); };
+      ws.onerror = () => { clearTimeout(t); reject(new Error("CDP 连接失败")); };
+    });
+
+    let seq = 1;
+    const pending = new Map();
+    const rpcReqs = new Map();
+    const flowBodies = [];
+
+    const send = (method, params = {}, timeoutMs = 12000) => new Promise((resolve, reject) => {
+      const id = seq++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP 超时 (${method})`));
+      }, timeoutMs);
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+    const evalJs = async (expression) => {
+      const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      return r?.result?.value;
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data || ""));
+        if (msg.id && pending.has(msg.id)) {
+          const { resolve, reject } = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message));
+          else resolve(msg.result);
+          return;
+        }
+        if (msg.method === "Network.responseReceived") {
+          const url = msg.params?.response?.url || "";
+          if (/flow\.google\.com\/.*batchexecute.*rpcids=nzlxg/i.test(url)) {
+            rpcReqs.set(msg.params.requestId, url);
+          }
+        } else if (msg.method === "Network.loadingFinished" && rpcReqs.has(msg.params?.requestId)) {
+          const rid = msg.params.requestId;
+          rpcReqs.delete(rid);
+          flowBodies.push(
+            send("Network.getResponseBody", { requestId: rid }, 6000)
+              .then((b) => String(b?.body || ""))
+              .catch(() => ""),
+          );
+        }
+      } catch { /* ignore */ }
+    };
+
     await send("Network.enable");
     try { await send("Emulation.setFocusEmulationEnabled", { enabled: true }); } catch {}
 
@@ -303,7 +304,7 @@ async function probeFlowAndColab({
 
     return { ok: signedIn && (flow.ok || colab.ok), signedIn, flow, colab };
   } finally {
-    try { ws.close(); } catch {}
+    try { if (ws) ws.close(); } catch {}
     try { await sess.close(); } catch {}
   }
 }

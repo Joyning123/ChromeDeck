@@ -16,6 +16,7 @@ const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const browserMod = require("./browser.cjs");
 
 const STATE_FILE = "default-chrome-state.json";
 const ORIGIN_SUFFIX = ".__chromedeck_origin__";
@@ -315,6 +316,7 @@ function copyLoginStateTree(srcProfileDir, dstUserDataDir) {
       filesCopied += copySafe(s, path.join(dstDefault, entryName));
     }
   }
+  try { browserMod.sanitizeOffscreenWindowPlacement(dstUserDataDir); } catch { /* ignore */ }
   return { filesCopied };
 }
 

@@ -355,6 +355,9 @@
     // v0.13.0 Family Workbench, Credits & Wave B
     "家庭组工作台": "Family Workbench",
     "家庭组拼车工作台": "Family Carpool Workbench",
+    "可用 Ultra 母号": "Available Ultra Mothers",
+    "可用 Ultra": "Available Ultra",
+    "未封号优先": "Active First",
     "可盘活 Ultra 母号": "Revitalizable Ultra Mothers",
     "待上车可用普号": "Ready Child Accounts",
     "已入组家庭成员": "Family Members",
@@ -384,6 +387,11 @@
     "付款资料（家庭组）": "Payment Profile (Family)",
     "Google Flow 积分": "Google Flow Credits",
     "Google Colab 算力": "Google Colab CCU",
+    "额度图表样式": "Quota Visualization",
+    "四条并排": "2×2 Bars",
+    "四行+倒计时": "4 Rows + Timer",
+    "双同心环": "Dual Rings",
+    "五段电量": "5-Block Meter",
   };
 
   const PATTERN_ZH_TO_EN = [

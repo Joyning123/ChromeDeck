@@ -93,6 +93,87 @@ function pickWindowSize(account) {
   return WINDOW_SIZES[idx];
 }
 
+function pickOnScreenWindowPosition(account) {
+  const h = deterministicHash(account?.id || account?.email || "pos");
+  const x = 80 + (h % 6) * 38;
+  const y = 48 + (Math.floor(h / 7) % 5) * 32;
+  return [x, y];
+}
+
+function isOffscreenWindowPlacement(wp) {
+  if (!wp || typeof wp !== "object") return false;
+  const left = Number(wp.left);
+  const top = Number(wp.top);
+  const right = Number(wp.right);
+  const bottom = Number(wp.bottom);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return false;
+  if (top <= -1000 || (Number.isFinite(bottom) && bottom <= 40)) return true;
+  if (left <= -1800 && (!Number.isFinite(right) || right <= 40)) return true;
+  const waLeft = Number(wp.work_area_left);
+  const waTop = Number(wp.work_area_top);
+  const waRight = Number(wp.work_area_right);
+  const waBottom = Number(wp.work_area_bottom);
+  if (Number.isFinite(waLeft) && Number.isFinite(waRight) && waRight > waLeft) {
+    if (Number.isFinite(right) && right <= waLeft + 40 && left <= waLeft - 400) return true;
+    if (left >= waRight - 40) return true;
+  }
+  if (Number.isFinite(waTop) && Number.isFinite(waBottom) && waBottom > waTop) {
+    if (top >= waBottom - 40) return true;
+  }
+  return false;
+}
+
+function buildOnScreenWindowPlacement(prevWp, account) {
+  const [x, y] = pickOnScreenWindowPosition(account);
+  const [defW, defH] = pickWindowSize(account);
+  const prevW = Number(prevWp?.right) - Number(prevWp?.left);
+  const prevH = Number(prevWp?.bottom) - Number(prevWp?.top);
+  const w = Number.isFinite(prevW) && prevW >= 640 && prevW <= 2400 ? Math.round(prevW) : defW;
+  const h = Number.isFinite(prevH) && prevH >= 480 && prevH <= 1600 ? Math.round(prevH) : defH;
+  const next = prevWp && typeof prevWp === "object" ? { ...prevWp } : {};
+  next.left = x;
+  next.top = y;
+  next.right = x + w;
+  next.bottom = y + h;
+  next.maximized = false;
+  return next;
+}
+
+/**
+ * 清理后台屏外探测（--window-position=-2400,-2400）写入 Default/Preferences 的离屏窗口坐标，
+ * 避免前台正常「打开」或默认浏览器热切时窗口跑到屏幕外看不见。
+ */
+function sanitizeOffscreenWindowPlacement(profileDir, account = null) {
+  if (!profileDir || isProfileRunning(profileDir)) return { fixed: false, pos: null };
+  const prefsPath = path.join(profileDir, "Default", "Preferences");
+  if (!fs.existsSync(prefsPath)) return { fixed: false, pos: null };
+  try {
+    const raw = fs.readFileSync(prefsPath, "utf8");
+    if (!raw.trim()) return { fixed: false, pos: null };
+    const prefs = JSON.parse(raw);
+    if (!prefs || typeof prefs !== "object" || !prefs.browser || typeof prefs.browser !== "object") {
+      return { fixed: false, pos: null };
+    }
+    let fixed = false;
+    let pos = null;
+    for (const key of ["window_placement", "window_placement_popup"]) {
+      const wp = prefs.browser[key];
+      if (isOffscreenWindowPlacement(wp)) {
+        const nextWp = buildOnScreenWindowPlacement(wp, account);
+        prefs.browser[key] = nextWp;
+        fixed = true;
+        if (key === "window_placement") pos = [nextWp.left, nextWp.top];
+      }
+    }
+    if (fixed) {
+      fs.writeFileSync(prefsPath, JSON.stringify(prefs), "utf8");
+    }
+    return { fixed, pos };
+  } catch {
+    return { fixed: false, pos: null };
+  }
+}
+
 function pickRegionLang(account) {
   const raw = String(account?.exitRegion || account?.region || "").trim();
   if (!raw) return "";
@@ -268,9 +349,9 @@ function runningProfiles(profilesRoot) {
  * so multiple simultaneously open Chrome windows are immediately recognizable.
  */
 function brandProfile(profileDir, account, options = {}) {
-  if (isProfileRunning(profileDir)) return;
+  if (isProfileRunning(profileDir)) return { sanitizedPlacement: false, pos: null };
   const label = String(account?.name || account?.email || "").trim();
-  if (!label) return;
+  if (!label) return { sanitizedPlacement: false, pos: null };
   const colorHex = pickProfileColor(account);
   const colorInt = hexToSignedArgb(colorHex);
 
@@ -279,6 +360,8 @@ function brandProfile(profileDir, account, options = {}) {
 
   // 1. Merge into Default/Preferences
   const prefsPath = path.join(defaultDir, "Preferences");
+  let sanitizedPlacement = false;
+  let sanitizedPos = null;
   try {
     let prefs = {};
     if (fs.existsSync(prefsPath)) {
@@ -293,6 +376,16 @@ function brandProfile(profileDir, account, options = {}) {
     if (colorInt) {
       prefs.browser.theme.user_color2 = colorInt;
       prefs.browser.theme.color_variant2 = 1;
+    }
+    if (!options.keepOffscreenPlacement) {
+      for (const key of ["window_placement", "window_placement_popup"]) {
+        if (isOffscreenWindowPlacement(prefs.browser[key])) {
+          const nextWp = buildOnScreenWindowPlacement(prefs.browser[key], account);
+          prefs.browser[key] = nextWp;
+          sanitizedPlacement = true;
+          if (key === "window_placement") sanitizedPos = [nextWp.left, nextWp.top];
+        }
+      }
     }
     if (options.preventWebRtcLeak !== false) {
       if (!prefs.webrtc || typeof prefs.webrtc !== "object") prefs.webrtc = {};
@@ -318,17 +411,20 @@ function brandProfile(profileDir, account, options = {}) {
   } catch {
     /* Non-fatal */
   }
+  return { sanitizedPlacement, pos: sanitizedPos };
 }
 
 function launchProfile(profileDir, account, options = {}) {
   const effectiveEngine = options.browserEngine || account?.browserEngine || "chrome";
+  const hasCustomWindowPos = Array.isArray(options.extraArgs)
+    && options.extraArgs.some((f) => typeof f === "string" && /^--window-position=/i.test(f.trim()));
   if (effectiveEngine === "shardx") {
     const shardxExe = String(options.shardxBinaryPath || "").trim();
     if (!shardxExe || !fs.existsSync(shardxExe)) {
       throw new Error("未检测到 ShardX C++ 指纹内核 158，请确认 runtime/shardx-chromium/ShardX-Windows/chrome.exe 存在或在「全局设置」指定路径。");
     }
     fs.mkdirSync(profileDir, { recursive: true });
-    brandProfile(profileDir, account, options);
+    const brandRes = brandProfile(profileDir, account, { ...options, keepOffscreenPlacement: hasCustomWindowPos });
     const fp = fingerprintMod.writeProfileFingerprint(profileDir, account, {
       fingerprintsDir: options.shardxFingerprintsDir || "",
     });
@@ -340,6 +436,10 @@ function launchProfile(profileDir, account, options = {}) {
       "--no-first-run",
       "--shardx-real-screen",
     ];
+    if (!hasCustomWindowPos && brandRes?.sanitizedPlacement) {
+      const [px, py] = brandRes.pos || pickOnScreenWindowPosition(account);
+      args.push(`--window-position=${px},${py}`);
+    }
     if (options.preventWebRtcLeak !== false) {
       args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
       args.push("--shardx-webrtc-policy=block");
@@ -396,7 +496,7 @@ function launchProfile(profileDir, account, options = {}) {
     throw new Error(`未找到 ${label}（或自定义浏览器路径无效）。请安装 ${label} 或在全局设置中检查路径。`);
   }
   fs.mkdirSync(profileDir, { recursive: true });
-  brandProfile(profileDir, account, options);
+  const brandRes = brandProfile(profileDir, account, { ...options, keepOffscreenPlacement: hasCustomWindowPos });
 
   const args = [
     `--user-data-dir=${profileDir}`,
@@ -404,6 +504,10 @@ function launchProfile(profileDir, account, options = {}) {
     "--no-first-run",
     "--disable-default-apps",
   ];
+  if (!hasCustomWindowPos && brandRes?.sanitizedPlacement) {
+    const [px, py] = brandRes.pos || pickOnScreenWindowPosition(account);
+    args.push(`--window-position=${px},${py}`);
+  }
 
   if (options.preventWebRtcLeak !== false) {
     args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
@@ -582,6 +686,9 @@ module.exports = {
   removeProfileDir,
   pickProfileColor,
   pickWindowSize,
+  pickOnScreenWindowPosition,
+  isOffscreenWindowPlacement,
+  sanitizeOffscreenWindowPlacement,
   pickRegionLang,
   pickRegionTimezone,
   deterministicHash,

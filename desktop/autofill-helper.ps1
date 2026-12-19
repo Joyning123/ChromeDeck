@@ -60,6 +60,19 @@ $script:BtnCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
   [System.Windows.Automation.ControlType]::Button
 )
+$script:LinkCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Hyperlink
+)
+$script:ListItemCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::ListItem
+)
+$script:OptCond = New-Object System.Windows.Automation.OrCondition(
+  $script:BtnCond,
+  $script:LinkCond,
+  $script:ListItemCond
+)
 
 function Get-ProfileHwnd([string]$profileDir) {
   if ([string]::IsNullOrWhiteSpace($profileDir)) { return [IntPtr]::Zero }
@@ -73,7 +86,7 @@ function Get-ProfileHwnd([string]$profileDir) {
   }
 
   $escaped = [Regex]::Escape($profileDir.TrimEnd('\'))
-  $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue | Where-Object {
+  $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" -ErrorAction SilentlyContinue | Where-Object {
     $_.CommandLine -match ('--user-data-dir=("?)' + $escaped + '(\\|"|\s|$)')
   })
   if ($procs.Count -eq 0) { return [IntPtr]::Zero }
@@ -140,22 +153,38 @@ function Get-ChromeEditsAndButtons([IntPtr]$hwnd, [bool]$retryWake) {
     })
   }
 
-  $allBtns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $script:BtnCond)
+  $allOpts = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $script:OptCond)
   $pageBtns = New-Object 'System.Collections.Generic.List[object]'
-  for ($i = 0; $i -lt $allBtns.Count; $i++) {
-    $b = $allBtns[$i]
+  $pageOpts = New-Object 'System.Collections.Generic.List[object]'
+  for ($i = 0; $i -lt $allOpts.Count; $i++) {
+    $el = $allOpts[$i]
     try {
-      if ($b.Current.IsOffscreen -or -not $b.Current.IsEnabled) { continue }
-      $bName = ([string]$b.Current.Name).Trim()
-      if (-not $bName) { continue }
-      $pageBtns.Add(@{
-        element = $b
-        meta = @{
-          index = $pageBtns.Count
-          name = $bName
-          autoId = [string]$b.Current.AutomationId
-        }
-      })
+      if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+      $eName = ([string]$el.Current.Name).Trim()
+      if (-not $eName) { continue }
+      $ct = $el.Current.ControlType
+      $ctName = if ($ct -eq [System.Windows.Automation.ControlType]::Button) { "Button" } elseif ($ct -eq [System.Windows.Automation.ControlType]::Hyperlink) { "Hyperlink" } else { "ListItem" }
+      if ($ctName -eq "Button") {
+        $pageBtns.Add(@{
+          element = $el
+          meta = @{
+            index = $pageBtns.Count
+            name = $eName
+            autoId = [string]$el.Current.AutomationId
+          }
+        })
+      }
+      if ($eName.Length -le 200) {
+        $pageOpts.Add(@{
+          element = $el
+          meta = @{
+            index = $pageOpts.Count
+            name = $eName
+            controlType = $ctName
+            autoId = [string]$el.Current.AutomationId
+          }
+        })
+      }
     } catch {}
   }
 
@@ -164,6 +193,7 @@ function Get-ChromeEditsAndButtons([IntPtr]$hwnd, [bool]$retryWake) {
     title = [CawUiaWin32]::GetTitle($hwnd)
     edits = $pageEdits
     buttons = $pageBtns
+    options = $pageOpts
   }
 }
 
@@ -198,7 +228,7 @@ while ($true) {
     $profileDir = [string]$req.profileDir
     $hwnd = Get-ProfileHwnd $profileDir
     if ($hwnd -eq [IntPtr]::Zero) {
-      Write-Reply @{ id = $reqId; ok = $true; value = @{ found = $false; url = ""; title = ""; edits = @(); buttons = @() } }
+      Write-Reply @{ id = $reqId; ok = $true; value = @{ found = $false; url = ""; title = ""; edits = @(); buttons = @(); options = @() } }
       continue
     }
 
@@ -214,6 +244,7 @@ while ($true) {
           title = $snap.title
           edits = @($snap.edits | ForEach-Object { $_.meta })
           buttons = @($snap.buttons | ForEach-Object { $_.meta })
+          options = @($snap.options | ForEach-Object { $_.meta })
         }
       }
       continue
@@ -288,6 +319,49 @@ while ($true) {
         value = @{
           clicked = $clicked
           targetName = [string]$btnEntry.meta.name
+          url = $snap.url
+        }
+      }
+      continue
+    }
+
+    if ($cmd -eq 'click_option') {
+      if ([CawUiaWin32]::IsIconic($hwnd)) { [void][CawUiaWin32]::ShowWindow($hwnd, 9) }
+      $snap = Get-ChromeEditsAndButtons $hwnd $true
+      $optIdx = if ($null -ne $req.optionIndex) { [int]$req.optionIndex } else { -1 }
+      if ($optIdx -lt 0 -or $optIdx -ge $snap.options.Count) {
+        Write-Reply @{ id = $reqId; ok = $false; error = "页面上未找到目标验证选项。" }
+        continue
+      }
+      $optEntry = $snap.options[$optIdx]
+      $optEl = $optEntry.element
+      $clicked = $false
+      $inv = $null
+      if ($optEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+        $inv.Invoke()
+        $clicked = $true
+      }
+      if (-not $clicked) {
+        $innerCond = New-Object System.Windows.Automation.OrCondition($script:LinkCond, $script:BtnCond)
+        $innerEl = $optEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $innerCond)
+        if ($null -ne $innerEl -and $innerEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          $clicked = $true
+        }
+      }
+      if (-not $clicked) {
+        $sel = $null
+        if ($optEl.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
+          $sel.Select()
+          $clicked = $true
+        }
+      }
+      Write-Reply @{
+        id = $reqId
+        ok = $true
+        value = @{
+          clicked = $clicked
+          targetName = [string]$optEntry.meta.name
           url = $snap.url
         }
       }

@@ -1355,10 +1355,10 @@ body.mode-minimal .bento-strip { grid-template-columns: repeat(3, minmax(0, 1fr)
 .table-scroll { flex: 1; overflow-x: auto; padding-bottom: 68px; border-radius: 0 0 14px 14px; }
 .table-scroll > table { border-collapse: collapse; width: 100%; min-width: 960px; table-layout: fixed; }
 .check-col { width: 40px; }
-.account-col { width: 28%; }
-.service-col { width: 24.5%; }
-.connection-col { width: 13.5%; }
-.quota-col { width: 21%; }
+.account-col { width: 27%; }
+.service-col { width: 22.5%; }
+.connection-col { width: 13%; }
+.quota-col { width: 24.5%; }
 .action-col { width: 13%; }
 
 .table-scroll thead { background: var(--thead-glass); color: var(--subtle); position: sticky; top: 0; z-index: 5; }
@@ -3658,3 +3658,284 @@ body.mode-minimal .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr));
   .fw-panes { grid-template-columns: 1fr; }
   .fw-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==========================================================================
+   v0.13.1 — 四套额度可视化一键切换 + Gemini 图标同款渐变字体
+   ========================================================================== */
+
+:root {
+  --gemini-text-grad: linear-gradient(95deg, #2563eb 0%, #6d4aff 38%, #b842c8 72%, #dc4c5d 100%);
+  --gemini-bar-grad: linear-gradient(90deg, #3b82f6 0%, #7c5cff 56%, #c84bc4 100%);
+  --claude-text-color: #c2410c;
+}
+
+[data-theme="obsidian"],
+[data-theme="aurora"],
+[data-theme="nordic"] {
+  --gemini-text-grad: linear-gradient(95deg, #60a5fa 0%, #9b87ff 38%, #e07be8 72%, #ff7b82 100%);
+  --gemini-bar-grad: linear-gradient(90deg, #60a5fa 0%, #9b87ff 56%, #e07be8 100%);
+  --claude-text-color: #fb923c;
+}
+
+.qt-model-gemini {
+  display: inline-block;
+  background: var(--gemini-text-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+  font-weight: 750;
+}
+.qt-model-claude {
+  color: var(--claude-text-color) !important;
+  font-weight: 700;
+}
+.quota-panel.is-historical .qt-model-gemini {
+  filter: grayscale(1);
+}
+
+/* 表头额度样式快捷切换胶囊 & 视图浮层 4 格切换器 */
+.th-quota-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.th-style-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease, transform .12s ease;
+}
+.th-style-chip:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  transform: translateY(-0.5px);
+}
+.vo-sub-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 6px 0 4px;
+}
+.vo-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.vo-quota-grid .mini-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 4px 6px;
+}
+.vo-quota-grid .mini-btn.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+/* 方案 A（默认）：2×2 四条并排微进度条 */
+.qt-2x2-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  min-width: 0;
+}
+.qt-pair-item {
+  display: grid;
+  grid-template-columns: 16px minmax(26px, 1fr) 29px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.qt-pair-item.is-span {
+  grid-column: 2 / -1;
+  grid-template-columns: 16px minmax(52px, 1fr) 31px auto;
+}
+.qt-cycle-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.qt-pair-item.is-claude .qt-fill { background: var(--qbar-claude, var(--qbar-high-grad)); }
+.qt-pair-item.is-gemini .qt-fill { background: var(--gemini-bar-grad, var(--qbar-gemini)); }
+.qt-pair-item.is-mid .qt-fill { background: var(--qbar-mid-grad); }
+.qt-pair-item.is-low .qt-fill,
+.qt-pair-item.is-zero .qt-fill { background: var(--qbar-low-grad); }
+.qt-pair-item.is-stale .qt-fill { background: var(--qbar-mid-grad); opacity: 0.55; }
+.qt-pair-item.is-zero .qt-track { background: var(--err-bg); box-shadow: inset 0 0 0 1px var(--err-bd); }
+.qt-pair-item.is-low .qt-pct,
+.qt-pair-item.is-zero .qt-pct { color: var(--err-fg); font-weight: 750; }
+.qt-pair-item.is-mid .qt-pct,
+.qt-pair-item.is-stale .qt-pct { color: var(--warn-fg); }
+.qt-pair-item.is-empty .qt-pct { color: var(--subtle); font-weight: 450; }
+.qt-reset-mini {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.qt-reset-mini.is-stale { color: var(--warn-fg); }
+
+/* 方案 B：4 行独立长条 + 重置倒计时 */
+.quota-td.is-qstyle-bars_4 {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.qt-bars4-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.qt-bars4-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.qt-bars4-group + .qt-bars4-group {
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-soft);
+}
+.qt-b4-line {
+  display: grid;
+  grid-template-columns: 44px 16px minmax(48px, 1fr) 31px 40px;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.15;
+  min-width: 0;
+}
+.qt-b4-line.is-claude .qt-fill { background: var(--qbar-claude, var(--qbar-high-grad)); }
+.qt-b4-line.is-gemini .qt-fill { background: var(--gemini-bar-grad, var(--qbar-gemini)); }
+.qt-b4-line.is-mid .qt-fill { background: var(--qbar-mid-grad); }
+.qt-b4-line.is-low .qt-fill,
+.qt-b4-line.is-zero .qt-fill { background: var(--qbar-low-grad); }
+.qt-b4-line.is-stale .qt-fill { background: var(--qbar-mid-grad); opacity: 0.55; }
+.qt-b4-line.is-zero .qt-track { background: var(--err-bg); box-shadow: inset 0 0 0 1px var(--err-bd); }
+.qt-b4-line.is-low .qt-pct,
+.qt-b4-line.is-zero .qt-pct { color: var(--err-fg); font-weight: 750; }
+.qt-b4-line.is-mid .qt-pct,
+.qt-b4-line.is-stale .qt-pct { color: var(--warn-fg); }
+.qt-b4-reset {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--subtle);
+  text-align: right;
+  white-space: nowrap;
+}
+.qt-b4-reset.is-stale { color: var(--warn-fg); font-weight: 600; }
+
+/* 方案 C：双同心进度环（外环周 / 内环 5h） */
+.qt-rings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.qt-ring-unit {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.qt-ring-svg {
+  flex: none;
+  transform: rotate(-90deg);
+}
+.quota-panel.is-historical .qt-ring-svg {
+  filter: grayscale(1);
+}
+.qt-ring-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.qt-ring-name {
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.qt-ring-nums {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.qt-ring-kv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.qt-ring-k {
+  font-family: inherit;
+  color: var(--muted);
+  font-weight: 500;
+}
+.qt-ring-v {
+  color: var(--ink-2);
+  font-weight: 650;
+}
+.qt-ring-kv.is-low .qt-ring-v,
+.qt-ring-kv.is-zero .qt-ring-v { color: var(--err-fg); font-weight: 750; }
+.qt-ring-kv.is-mid .qt-ring-v,
+.qt-ring-kv.is-stale .qt-ring-v { color: var(--warn-fg); }
+
+/* 方案 D：5 段式电量块矩阵（2×2） */
+.qt-segs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  align-items: center;
+  width: 100%;
+}
+.qt-seg {
+  display: block;
+  height: 8px;
+  border-radius: 2.5px;
+  background: var(--track-bg);
+  transition: background-color .18s ease;
+}
+.qt-block-item.is-zero .qt-seg {
+  background: var(--err-bg);
+  box-shadow: inset 0 0 0 1px var(--err-bd);
+}
+.qt-block-item.is-claude.is-high .qt-seg.is-on.seg-1 { background: #c2410c; }
+.qt-block-item.is-claude.is-high .qt-seg.is-on.seg-2 { background: #dc520c; }
+.qt-block-item.is-claude.is-high .qt-seg.is-on.seg-3 { background: #ea580c; }
+.qt-block-item.is-claude.is-high .qt-seg.is-on.seg-4 { background: #f97316; }
+.qt-block-item.is-claude.is-high .qt-seg.is-on.seg-5 { background: #fb923c; }
+
+.qt-block-item.is-gemini.is-high .qt-seg.is-on.seg-1 { background: #2563eb; }
+.qt-block-item.is-gemini.is-high .qt-seg.is-on.seg-2 { background: #4f67f5; }
+.qt-block-item.is-gemini.is-high .qt-seg.is-on.seg-3 { background: #7c5cff; }
+.qt-block-item.is-gemini.is-high .qt-seg.is-on.seg-4 { background: #b54fd1; }
+.qt-block-item.is-gemini.is-high .qt-seg.is-on.seg-5 { background: #e0557a; }
+
+.qt-block-item.is-mid .qt-seg.is-on { background: var(--warn-bar); }
+.qt-block-item.is-low .qt-seg.is-on { background: var(--err-bar); }
+.qt-block-item.is-stale .qt-seg.is-on { background: var(--warn-bar); opacity: 0.55; }
+.quota-panel.is-historical .qt-segs { filter: grayscale(1); }

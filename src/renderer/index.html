@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.13.0</span>
+            <span class="ver-pill" id="app-ver-pill">v0.13.1</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -606,6 +606,13 @@
                     <button type="button" class="mini-btn" id="density-toggle-btn" title="切换舒适 / 紧凑行距">紧凑视图</button>
                     <button type="button" class="mini-btn" id="trash-quick-btn" hidden title="查看最近 7 天内删除并可撤销恢复的账号">回收站 (0)</button>
                   </div>
+                  <div class="vo-sub-label" data-ag-only="1">额度图表样式</div>
+                  <div class="vo-quota-grid" id="quota-style-switcher" data-ag-only="1" role="group" aria-label="额度图表样式">
+                    <button type="button" class="mini-btn is-active" data-quota-style="grid_2x2" title="2×2 四条并排微进度条（默认，不撑高行高）">四条并排</button>
+                    <button type="button" class="mini-btn" data-quota-style="bars_4" title="4 行独立长进度条，右侧常显重置倒计时">四行+倒计时</button>
+                    <button type="button" class="mini-btn" data-quota-style="rings" title="双同心进度环（外环周 / 内环 5h）">双同心环</button>
+                    <button type="button" class="mini-btn" data-quota-style="blocks" title="5 段式电量块矩阵（每格 20%）">五段电量</button>
+                  </div>
                   <div id="column-toggle-menu" class="vo-col-list">
                     <label class="col-toggle-item"><input type="checkbox" data-col-key="proxy" checked><span>显示「代理出口」列</span></label>
                     <label class="col-toggle-item"><input type="checkbox" data-col-key="quota" checked><span>显示「反重力额度」列</span></label>
@@ -641,7 +648,12 @@
                 <th scope="col"><button type="button" class="th-sort-btn" data-sort-col="account" title="点击按邮箱 / 导入时间切换排序">账号与凭证 <span class="th-sort-arrow" aria-hidden="true"></span></button></th>
                 <th scope="col">状态与分组</th>
                 <th scope="col" data-col-key="proxy">代理出口</th>
-                <th scope="col" data-col-key="quota"><button type="button" class="th-sort-btn" data-sort-col="quota" title="点击按反重力额度 / 到期时间切换排序">反重力额度（5h / 周） <span class="th-sort-arrow" aria-hidden="true"></span></button></th>
+                <th scope="col" data-col-key="quota">
+                  <div class="th-quota-wrap">
+                    <button type="button" class="th-sort-btn" data-sort-col="quota" title="点击按反重力额度 / 到期时间切换排序">反重力额度（5h / 周） <span class="th-sort-arrow" aria-hidden="true"></span></button>
+                    <button type="button" class="th-style-chip" id="quota-style-cycle-btn" title="点击切换额度图表样式（四条并排 / 四行+倒计时 / 双同心环 / 五段电量）">四条并排</button>
+                  </div>
+                </th>
                 <th scope="col" class="actions-heading">操作</th>
               </tr>
             </thead>
@@ -683,9 +695,9 @@
             <div class="bc-top">
               <span class="bc-title-wrap">
                 <span class="bc-icon" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
-                <span>可盘活 Ultra 母号</span>
+                <span>可用 Ultra 母号</span>
               </span>
-              <span class="bc-meta bc-chip" id="fw-kpi-mothers-chip">被封优先</span>
+              <span class="bc-meta bc-chip" id="fw-kpi-mothers-chip">未封号优先</span>
             </div>
             <div class="bc-main">
               <strong class="bc-val" id="fw-kpi-mothers">0</strong>
@@ -741,14 +753,15 @@
                 <span class="fw-step-num">1</span>
                 <div>
                   <h2>选择母号（Ultra 车头）</h2>
-                  <p class="fw-pane-sub">按可拉空位与支付国家置顶；无支付资料的子号可直进任何国家车头</p>
+                  <p class="fw-pane-sub">默认显示未封号可用 Ultra（已排除家庭子号）；无支付资料子号可直进任何国家车头</p>
                 </div>
               </div>
             </div>
             <div class="fw-filter-row">
               <div class="fw-tabs" id="fw-mother-tabs" role="tablist">
-                <button type="button" class="fw-tab is-active" data-fw-mtab="banned_ultra">被封 Ultra <span id="fw-mtab-banned-cnt">0</span></button>
+                <button type="button" class="fw-tab is-active" data-fw-mtab="available_ultra">可用 Ultra <span id="fw-mtab-avail-cnt">0</span></button>
                 <button type="button" class="fw-tab" data-fw-mtab="all_ultra">全部 Ultra <span id="fw-mtab-ultra-cnt">0</span></button>
+                <button type="button" class="fw-tab" data-fw-mtab="banned_ultra">被封 Ultra <span id="fw-mtab-banned-cnt">0</span></button>
                 <button type="button" class="fw-tab" data-fw-mtab="all">全部账号 <span id="fw-mtab-all-cnt">0</span></button>
               </div>
               <div class="fw-sub-filters">

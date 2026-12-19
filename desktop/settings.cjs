@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
   defaultBrowserTarget: "chrome",
   shardxPath: "",
   showCreditsBadges: true,
+  quotaStyle: "grid_2x2",
   autoQuotaEnabled: true,
   autoQuotaIntervalMin: 8,
   preferSocks5Export: false,
@@ -46,6 +47,7 @@ const DEFAULT_SETTINGS = {
 const VALID_NET = new Set(["system", "direct", "proxy"]);
 const VALID_ENGINES = new Set(["chrome", "shardx", "edge", "brave"]);
 const VALID_DEFAULT_BROWSER_TARGETS = new Set(["chrome", "edge", "brave"]);
+const VALID_QUOTA_STYLES = new Set(["grid_2x2", "bars_4", "rings", "blocks"]);
 const VALID_CLASSIFICATION_MODES = new Set(["sidebar", "filter"]);
 const VALID_THEMES = new Set(["jade", "cobalt", "amber", "iris", "rose", "obsidian", "aurora", "nordic"]);
 const VALID_LANGUAGES = new Set(["zh-CN", "en-US"]);
@@ -120,6 +122,7 @@ function normalizeSettings(raw) {
     defaultBrowserTarget: VALID_DEFAULT_BROWSER_TARGETS.has(base.defaultBrowserTarget) ? base.defaultBrowserTarget : "chrome",
     shardxPath: String(base.shardxPath || "").trim(),
     showCreditsBadges: base.showCreditsBadges !== false,
+    quotaStyle: VALID_QUOTA_STYLES.has(base.quotaStyle) ? base.quotaStyle : "grid_2x2",
     autoQuotaEnabled: base.autoQuotaEnabled !== false,
     autoQuotaIntervalMin: Math.max(2, Math.min(120, Math.floor(Number(base.autoQuotaIntervalMin) || 8))),
     preferSocks5Export: Boolean(base.preferSocks5Export),

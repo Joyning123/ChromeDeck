@@ -97,6 +97,12 @@ const state = {
   extensions: null,
   latestRelease: null,
   showCreditsBadges: true,
+  quotaStyle: (() => {
+    try {
+      const s = localStorage.getItem("caw.quotaStyle") || "grid_2x2";
+      return ["grid_2x2", "bars_4", "rings", "blocks"].includes(s) ? s : "grid_2x2";
+    } catch { return "grid_2x2"; }
+  })(),
   creditsFilter: "",
   probingCredits: new Set(),
   density: (() => {
@@ -377,6 +383,7 @@ const usagePanel = window.usagePanel.init({
   button,
   invoke,
   loadWorkspace,
+  getQuotaStyle: () => state.quotaStyle,
   onQuickRefreshQuota: (acc) => quickRefreshAccountQuota(acc),
   isQuotaRefreshing: (id) => state.refreshingQuota.has(id),
   hasRtToken: (id) => rtPanel.hasToken(id),
@@ -388,6 +395,7 @@ const rtPanel = window.rtPanel.init({
   button,
   invoke,
   loadWorkspace,
+  getQuotaStyle: () => state.quotaStyle,
   message,
   getFilteredIds: () => filteredAccounts().map((a) => a.id),
   getSelectedIds: () => [...state.selected],
@@ -1343,9 +1351,10 @@ function renderNavigation() {
   setCount("unverified-qr-count", unverifiedQrCount);
   setCount("review-count", reviewCount);
   setCount("banned-count", bannedCount);
-  const revitalizableMothers = state.accounts.filter((a) => isTierUltra(a) && a.antigravityState === "restricted").length;
+  const availableUltraMothers = state.accounts.filter((a) => isTierUltra(a) && a.familyRole !== "member" && a.antigravityState !== "restricted").length;
+  const allUltraMothers = state.accounts.filter((a) => isTierUltra(a) && a.familyRole !== "member").length;
   const carpoolBadgeEl = byId("carpool-revitalizable-count");
-  if (carpoolBadgeEl) carpoolBadgeEl.textContent = String(revitalizableMothers > 0 ? revitalizableMothers : ultraCount);
+  if (carpoolBadgeEl) carpoolBadgeEl.textContent = String(availableUltraMothers > 0 ? availableUltraMothers : allUltraMothers);
   setCount("payment-has-count", paymentHasCount);
   setCount("payment-none-count", paymentNoneCount);
   setCount("family-manager-count", familyMgrCount);
@@ -2904,6 +2913,11 @@ async function loadWorkspaceCore() {
   state.installedBrowsers = data.installedBrowsers || null;
   state.showCreditsBadges = state.settings.showCreditsBadges !== false;
   if (byId("toggle-credits-badges")) byId("toggle-credits-badges").checked = state.showCreditsBadges;
+  if (["grid_2x2", "bars_4", "rings", "blocks"].includes(state.settings.quotaStyle)) {
+    state.quotaStyle = state.settings.quotaStyle;
+    try { localStorage.setItem("caw.quotaStyle", state.quotaStyle); } catch { /* ignore */ }
+  }
+  syncQuotaStyleUi();
   if (byId("dcb-target-browser")) {
     byId("dcb-target-browser").value = state.settings.defaultBrowserTarget || state.defaultChrome?.browserKind || "chrome";
   }
@@ -10036,8 +10050,8 @@ function currentDefaultBrowserLabel(kind = "") {
 // ---------- 1. 家庭组拼车与支付清理工作台（全屏 2-Pane，严格以 paymentProfileStatus + paymentCountry 为唯一依据）----------
 
 const fwState = {
-  motherTab: "banned_ultra", // banned_ultra | all_ultra | all
-  childTab: "direct",        // direct | needs_close | needs_probe | all | members
+  motherTab: "available_ultra", // available_ultra | all_ultra | banned_ultra | all
+  childTab: "direct",           // direct | needs_close | needs_probe | all | members
   motherSearch: "",
   motherCountry: "",
   motherGroup: "",
@@ -10085,8 +10099,14 @@ function fwNormalizePayCountry(raw) {
 
 function fwMotherSortScore(acc) {
   let score = 0;
-  if (isTierUltra(acc) && acc.antigravityState === "restricted") score += 400;
-  else if (isTierUltra(acc)) score += 200;
+  const isMember = acc.familyRole === "member";
+  if (isTierUltra(acc) && !isMember) {
+    if (acc.antigravityState === "available") score += 450;
+    else if (acc.antigravityState !== "restricted") score += 320;
+    else score += 120;
+  } else if (isTierUltra(acc)) {
+    score += 40;
+  }
   if (Number.isInteger(acc.familyRemainingSlots) && acc.familyRemainingSlots > 0) score += 100 + acc.familyRemainingSlots * 10;
   else if (acc.familyRemainingSlots === 0) score -= 120;
   if (fwNormalizePayCountry(acc.paymentCountry)) score += 30;
@@ -10096,15 +10116,20 @@ function fwMotherSortScore(acc) {
 
 function fwBuildWorkspaceClassification() {
   const all = state.accounts || [];
-  const mothersBannedUltra = all.filter((a) => isTierUltra(a) && a.antigravityState === "restricted").sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
-  const mothersAllUltra = all.filter((a) => isTierUltra(a)).sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
+  const mothersAllUltra = all
+    .filter((a) => isTierUltra(a) && a.familyRole !== "member")
+    .sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
+  const mothersAvailableUltra = mothersAllUltra.filter((a) => a.antigravityState !== "restricted");
+  const mothersBannedUltra = mothersAllUltra.filter((a) => a.antigravityState === "restricted");
   const mothersAll = [...all].sort((a, b) => fwMotherSortScore(b) - fwMotherSortScore(a));
 
-  const poolMothers = fwState.motherTab === "banned_ultra"
-    ? mothersBannedUltra
-    : fwState.motherTab === "all_ultra"
-      ? mothersAllUltra
-      : mothersAll;
+  const poolMothers = fwState.motherTab === "available_ultra"
+    ? mothersAvailableUltra
+    : fwState.motherTab === "banned_ultra"
+      ? mothersBannedUltra
+      : fwState.motherTab === "all_ultra"
+        ? mothersAllUltra
+        : mothersAll;
 
   const motherQ = fwState.motherSearch.trim().toLowerCase();
   const filteredMothers = poolMothers.filter((a) => {
@@ -10127,7 +10152,7 @@ function fwBuildWorkspaceClassification() {
 
   // 自动默认选中首个母号，减少一次点击
   if (!fwState.selectedMotherId || !all.some((a) => a.id === fwState.selectedMotherId)) {
-    fwState.selectedMotherId = filteredMothers[0]?.id || mothersBannedUltra[0]?.id || mothersAllUltra[0]?.id || "";
+    fwState.selectedMotherId = filteredMothers[0]?.id || mothersAvailableUltra[0]?.id || mothersAllUltra[0]?.id || "";
   }
   const mother = all.find((a) => a.id === fwState.selectedMotherId) || null;
   const motherPayCountry = mother ? fwNormalizePayCountry(mother.paymentCountry) : "";
@@ -10183,6 +10208,7 @@ function fwBuildWorkspaceClassification() {
   const pendingPayCount = all.filter((a) => !a.paymentProfileStatus || a.paymentProfileStatus === "unknown" || (a.paymentProfileStatus === "has_profile" && !fwNormalizePayCountry(a.paymentCountry))).length;
 
   return {
+    mothersAvailableUltra,
     mothersBannedUltra,
     mothersAllUltra,
     mothersAll,
@@ -10195,6 +10221,7 @@ function fwBuildWorkspaceClassification() {
     allSelectable,
     members,
     kpi: {
+      availableUltraCount: mothersAvailableUltra.length,
       revitalizableCount: mothersBannedUltra.length,
       allUltraCount: mothersAllUltra.length,
       knownFreeSlots,
@@ -10251,8 +10278,8 @@ function renderFamilyWorkbench() {
   const { mother, kpi } = cls;
 
   // 1. 顶部 4 Bento KPI 卡
-  if (byId("fw-kpi-mothers")) byId("fw-kpi-mothers").textContent = String(kpi.revitalizableCount);
-  if (byId("fw-kpi-mothers-sub")) byId("fw-kpi-mothers-sub").textContent = `全部 Ultra ${kpi.allUltraCount} · 已知空位 ${kpi.knownFreeSlots}`;
+  if (byId("fw-kpi-mothers")) byId("fw-kpi-mothers").textContent = String(kpi.availableUltraCount);
+  if (byId("fw-kpi-mothers-sub")) byId("fw-kpi-mothers-sub").textContent = `全部母号 ${kpi.allUltraCount} · 被封 ${kpi.revitalizableCount} · 已知空位 ${kpi.knownFreeSlots}`;
   if (byId("fw-kpi-ready-children")) byId("fw-kpi-ready-children").textContent = String(kpi.directCount + kpi.needsCloseCount);
   if (byId("fw-kpi-ready-sub")) byId("fw-kpi-ready-sub").textContent = `无资料万能 ${kpi.universalCount} · 需关支付 ${kpi.needsCloseCount} · 待查 ${kpi.needsProbeCount}`;
   if (byId("fw-kpi-members")) byId("fw-kpi-members").textContent = String(kpi.membersCount);
@@ -10260,6 +10287,7 @@ function renderFamilyWorkbench() {
   if (byId("fw-kpi-pending-pay")) byId("fw-kpi-pending-pay").textContent = String(kpi.pendingPayCount);
 
   // 2. 母号 Tab 计数 & 下拉选项
+  if (byId("fw-mtab-avail-cnt")) byId("fw-mtab-avail-cnt").textContent = String(cls.mothersAvailableUltra.length);
   if (byId("fw-mtab-banned-cnt")) byId("fw-mtab-banned-cnt").textContent = String(cls.mothersBannedUltra.length);
   if (byId("fw-mtab-ultra-cnt")) byId("fw-mtab-ultra-cnt").textContent = String(cls.mothersAllUltra.length);
   if (byId("fw-mtab-all-cnt")) byId("fw-mtab-all-cnt").textContent = String(cls.mothersAll.length);
@@ -10313,9 +10341,14 @@ function renderFamilyWorkbench() {
   if (mList) {
     if (cls.filteredMothers.length === 0) {
       const empty = node("div", "", "fw-empty");
+      const emptyMsg = fwState.motherTab === "available_ultra"
+        ? "暂无未封号的 Ultra 母号"
+        : fwState.motherTab === "banned_ultra"
+          ? "暂无反重力已封禁的 Ultra 母号"
+          : "当前筛选条件下没有母号";
       empty.append(
-        node("strong", fwState.motherTab === "banned_ultra" ? "暂无反重力已封禁的 Ultra 母号" : "当前筛选条件下没有母号"),
-        node("p", "可切换到「全部 Ultra」或「全部账号」选择任意车头，也可先导入并探测 Ultra 订阅账号。"),
+        node("strong", emptyMsg),
+        node("p", "可切换到「全部 Ultra」「被封 Ultra」或「全部账号」选择任意车头，也可先导入并探测 Ultra 订阅账号。"),
       );
       mList.replaceChildren(empty);
     } else {
@@ -10332,7 +10365,10 @@ function renderFamilyWorkbench() {
         const badges = node("div", "", "fw-row-badges");
         if (isTierUltra(acc)) badges.append(node("span", "AI Ultra", "fw-pill is-violet"));
         else if (isTierPro(acc)) badges.append(node("span", "AI Pro", "fw-pill is-info"));
-        if (acc.antigravityState === "restricted") badges.append(node("span", "反重力已封", "fw-pill is-err"));
+        if (acc.antigravityState === "available") badges.append(node("span", "反重力可用", "fw-pill is-ok"));
+        else if (acc.antigravityState === "restricted") badges.append(node("span", "反重力已封", "fw-pill is-err"));
+        else if (acc.antigravityState === "needs_verification") badges.append(node("span", "待验证", "fw-pill is-warn"));
+        if (acc.familyRole === "member") badges.append(node("span", "家庭子号", "fw-pill"));
         const pc = fwNormalizePayCountry(acc.paymentCountry);
         if (pc) badges.append(node("span", `支付国: ${pc}`, "fw-pill is-info"));
         else if (acc.paymentProfileStatus === "no_profile") badges.append(node("span", "无支付资料", "fw-pill"));
@@ -10602,7 +10638,7 @@ async function fwRunProbePayments(accountIds) {
 // 绑定家庭组工作台交互事件
 document.querySelectorAll("#fw-mother-tabs .fw-tab").forEach((btn) => {
   btn.addEventListener("click", () => {
-    fwState.motherTab = btn.dataset.fwMtab || "banned_ultra";
+    fwState.motherTab = btn.dataset.fwMtab || "available_ultra";
     fwState.selectedMotherId = "";
     fwState.selectedChildIds.clear();
     renderFamilyWorkbench();
@@ -10906,6 +10942,51 @@ byId("toggle-credits-badges")?.addEventListener("change", async (e) => {
   render();
   try { await invoke("settings_save", { showCreditsBadges: state.showCreditsBadges }); } catch { /* ignore */ }
 });
+
+const QUOTA_STYLE_META = [
+  { id: "grid_2x2", label: "四条并排" },
+  { id: "bars_4", label: "四行+倒计时" },
+  { id: "rings", label: "双同心环" },
+  { id: "blocks", label: "五段电量" },
+];
+
+function syncQuotaStyleUi() {
+  const cur = QUOTA_STYLE_META.find((m) => m.id === state.quotaStyle) || QUOTA_STYLE_META[0];
+  const cycleBtn = byId("quota-style-cycle-btn");
+  if (cycleBtn) {
+    cycleBtn.textContent = cur.label;
+    cycleBtn.title = `当前样式：${cur.label}（点击循环切换：四条并排 / 四行+倒计时 / 双同心环 / 五段电量）`;
+  }
+  document.querySelectorAll("#quota-style-switcher [data-quota-style]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.quotaStyle === cur.id);
+  });
+}
+
+async function setQuotaStyle(nextStyle) {
+  if (!["grid_2x2", "bars_4", "rings", "blocks"].includes(nextStyle)) return;
+  if (state.quotaStyle === nextStyle) return;
+  state.quotaStyle = nextStyle;
+  try { localStorage.setItem("caw.quotaStyle", nextStyle); } catch { /* ignore */ }
+  syncQuotaStyleUi();
+  render();
+  try { await invoke("settings_save", { quotaStyle: nextStyle }); } catch { /* ignore */ }
+}
+
+document.querySelectorAll("#quota-style-switcher [data-quota-style]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setQuotaStyle(btn.dataset.quotaStyle);
+  });
+});
+
+byId("quota-style-cycle-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const idx = QUOTA_STYLE_META.findIndex((m) => m.id === state.quotaStyle);
+  const next = QUOTA_STYLE_META[(idx + 1) % QUOTA_STYLE_META.length];
+  setQuotaStyle(next.id);
+  message(`已切换额度图表样式：${next.label}`);
+});
+
+syncQuotaStyleUi();
 
 // ---------- 3. Wave B：隔离窗口平铺、默认浏览器目标切换、代理一键故障转移 ----------
 
