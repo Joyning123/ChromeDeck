@@ -4880,38 +4880,64 @@ async function handleCarpoolSetupMother(args) {
   const motherId = String(args?.motherId || args?.accountId || "").trim();
   if (!motherId) throw new Error("请先选择母号。");
   const autoLogin = args?.autoLogin !== false;
+  const fastHttp = args?.fastHttp !== false;
   carpoolJobState = { running: true, cancelled: false, action: "setup_mother" };
   try {
-    const ctx = await prepareOffscreenProbeContext(motherId);
-    emitCarpoolEvent({ type: "start", action: "setup_mother", total: 1, done: 0, message: `正在为母号 ${ctx.account.email} 建家并开启家庭共享…` });
-    if (!existsSync(ctx.profileDir) && autoLogin) {
-      await ensureOffscreenSignedIn(motherId, {
-        autoLogin,
-        isCancelled: () => carpoolJobState.cancelled,
-        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
-      });
+    const s = getStore();
+    const motherAcc = s.get(motherId);
+    const profileDir = accountProfileDir(motherAcc);
+    emitCarpoolEvent({ type: "start", action: "setup_mother", total: 1, done: 0, message: `${fastHttp ? "⚡ " : ""}正在为母号 ${motherAcc.email} 建家并开启家庭共享…` });
+
+    // v0.14.1 极速通道：优先纯 HTTP 建家 + 开 Google One 共享（~2.5s，零开浏览器）
+    let res = null;
+    if (fastHttp && existsSync(profileDir) && !browser.isProfileRunning(profileDir)) {
+      try {
+        const httpProxyUrl = await resolveHttpProxyUrlForAccount(motherAcc);
+        const fastRes = await httpProto.setupMotherAndInviteHttp({
+          profileDir,
+          proxyUrl: httpProxyUrl,
+          email: motherAcc.email,
+          ensureSharing: true,
+          invitees: [],
+          onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: motherAcc.email, message: `[母号] ${step}` }),
+        });
+        if (fastRes && (fastRes.ok || !fastRes.fallbackToBrowser)) {
+          res = fastRes;
+        }
+      } catch { /* fallback to browser */ }
     }
-    const runSetup = () => familyCarpool.setupMotherAndInvite({
-      browser,
-      profileDir: ctx.profileDir,
-      account: ctx.account,
-      bridgeProxyUrl: ctx.bridgeProxyUrl,
-      chromePath: ctx.probeChromePath,
-      edgePath: ctx.probeEdgePath,
-      bravePath: ctx.probeBravePath,
-      shardxBinaryPath: ctx.probeShardxPath,
-      invitees: [],
-      ensureSharing: true,
-      onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: `[母号] ${step}` }),
-    });
-    let res = await runSetup();
-    if (res.status === "need_login" && autoLogin) {
-      const login = await ensureOffscreenSignedIn(motherId, {
-        autoLogin,
-        isCancelled: () => carpoolJobState.cancelled,
-        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
+
+    if (!res) {
+      const ctx = await prepareOffscreenProbeContext(motherId);
+      if (!existsSync(ctx.profileDir) && autoLogin) {
+        await ensureOffscreenSignedIn(motherId, {
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
+        });
+      }
+      const runSetup = () => familyCarpool.setupMotherAndInvite({
+        browser,
+        profileDir: ctx.profileDir,
+        account: ctx.account,
+        bridgeProxyUrl: ctx.bridgeProxyUrl,
+        chromePath: ctx.probeChromePath,
+        edgePath: ctx.probeEdgePath,
+        bravePath: ctx.probeBravePath,
+        shardxBinaryPath: ctx.probeShardxPath,
+        invitees: [],
+        ensureSharing: true,
+        onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: `[母号] ${step}` }),
       });
-      if (login.ok) res = await runSetup();
+      res = await runSetup();
+      if (res.status === "need_login" && autoLogin) {
+        const login = await ensureOffscreenSignedIn(motherId, {
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ctx.account.email, message: msg }),
+        });
+        if (login.ok) res = await runSetup();
+      }
     }
     if (res.ok) {
       const patch = {
@@ -4919,8 +4945,8 @@ async function handleCarpoolSetupMother(args) {
         familyCheckedAt: new Date().toISOString(),
         familyRole: "manager",
       };
-      if (!ctx.account.familyGroupId) patch.familyGroupId = res.familyGroupId || `fam-${ctx.account.id.slice(0, 8)}`;
-      if (!ctx.account.familyGroupName) patch.familyGroupName = `${ctx.account.email.split("@")[0].slice(0, 14)} · Ultra`;
+      if (!motherAcc.familyGroupId) patch.familyGroupId = res.familyGroupId || `fam-${motherAcc.id.slice(0, 8)}`;
+      if (!motherAcc.familyGroupName) patch.familyGroupName = `${motherAcc.email.split("@")[0].slice(0, 14)} · Ultra`;
       if (Number.isInteger(res.remainingSlots) && res.remainingSlots >= 0) patch.familyRemainingSlots = res.remainingSlots;
       if (res.sharingEnabled && res.sharingEnabled !== "unknown") patch.familySharingEnabled = res.sharingEnabled;
       syncAccountCheckMetadata(motherId, patch);
@@ -5066,7 +5092,9 @@ async function handleCarpoolRunLoop(args) {
   const autoAcceptChildren = args?.autoAcceptChildren !== false;
   const autoRefreshTier = args?.autoRefreshTier !== false;
   const autoLogin = args?.autoLogin !== false;
-  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  const fastHttp = args?.fastHttp !== false;
+  const concurrency = Math.max(1, Math.min(5, Number(args?.concurrency) || (fastHttp ? 5 : 2)));
+  const browserCloseConcurrency = Math.min(2, concurrency);
   const targetGroup = String(args?.targetGroup || "").trim();
   if (targetGroup) registerCustomGroupName(targetGroup);
 
@@ -5110,8 +5138,8 @@ async function handleCarpoolRunLoop(args) {
         }
       }
       if (needClose.length > 0 && !carpoolJobState.cancelled) {
-        emitCarpoolEvent({ type: "stage", stage: 1, message: `阶段 1/4：为 ${needClose.length} 个子号自动关闭已有/待查支付资料…` });
-        await runWithConcurrency(needClose, concurrency, async (ch) => {
+        emitCarpoolEvent({ type: "stage", stage: 1, message: `阶段 1/4：为 ${needClose.length} 个子号自动关闭已有/待查支付资料（浏览器并发 ${browserCloseConcurrency}）…` });
+        await runWithConcurrency(needClose, browserCloseConcurrency, async (ch) => {
           if (carpoolJobState.cancelled) return;
           try {
             const r = await closeSingleChildPaymentGuarded(ch.id, {
@@ -5152,37 +5180,60 @@ async function handleCarpoolRunLoop(args) {
       return { ok: false, summary, error: "所有子号在支付资料清理阶段均未通过。" };
     }
 
-    // Stage 2: 母号建家 + 开家庭共享 + 单会话批量发出全部邀请
-    emitCarpoolEvent({ type: "stage", stage: 2, message: `阶段 2/4：母号 ${mother.email} 建家/共享并一次性邀请 ${emailsToInvite.length} 位成员…` });
-    const motherCtx = await prepareOffscreenProbeContext(motherId);
-    if (!existsSync(motherCtx.profileDir) && autoLogin) {
-      await ensureOffscreenSignedIn(motherId, {
-        autoLogin,
-        isCancelled: () => carpoolJobState.cancelled,
-        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
-      });
+    // Stage 2: 母号建家 + 开家庭共享 + 单次批量发出全部邀请（优先走纯 HTTP 极速通道，~3s 零窗口！）
+    emitCarpoolEvent({ type: "stage", stage: 2, message: `阶段 2/4：${fastHttp ? "⚡ " : ""}母号 ${mother.email} 建家/共享并一次性邀请 ${emailsToInvite.length} 位成员…` });
+    const motherProfileDir = accountProfileDir(mother);
+    let motherRes = null;
+    if (fastHttp && existsSync(motherProfileDir) && !browser.isProfileRunning(motherProfileDir)) {
+      try {
+        const motherHttpProxy = await resolveHttpProxyUrlForAccount(mother);
+        const fastMother = await httpProto.setupMotherAndInviteHttp({
+          profileDir: motherProfileDir,
+          proxyUrl: motherHttpProxy,
+          email: mother.email,
+          ensureSharing: autoSetupMother,
+          invitees: emailsToInvite,
+          onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2 · 母号] ${step}` }),
+        });
+        if (fastMother && (fastMother.ok || !fastMother.fallbackToBrowser)) {
+          motherRes = fastMother;
+        } else if (fastMother?.reason) {
+          emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2 · 母号] 纯 HTTP 通道转交独立浏览器（${fastMother.reason}）…` });
+        }
+      } catch { /* fallback to browser */ }
     }
-    const runMotherInvite = () => familyCarpool.setupMotherAndInvite({
-      browser,
-      profileDir: motherCtx.profileDir,
-      account: motherCtx.account,
-      bridgeProxyUrl: motherCtx.bridgeProxyUrl,
-      chromePath: motherCtx.probeChromePath,
-      edgePath: motherCtx.probeEdgePath,
-      bravePath: motherCtx.probeBravePath,
-      shardxBinaryPath: motherCtx.probeShardxPath,
-      invitees: emailsToInvite,
-      ensureSharing: autoSetupMother,
-      onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2 · 母号] ${step}` }),
-    });
-    let motherRes = await runMotherInvite();
-    if (motherRes.status === "need_login" && autoLogin) {
-      const login = await ensureOffscreenSignedIn(motherId, {
-        autoLogin,
-        isCancelled: () => carpoolJobState.cancelled,
-        onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
+
+    if (!motherRes) {
+      const motherCtx = await prepareOffscreenProbeContext(motherId);
+      if (!existsSync(motherCtx.profileDir) && autoLogin) {
+        await ensureOffscreenSignedIn(motherId, {
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
+        });
+      }
+      const runMotherInvite = () => familyCarpool.setupMotherAndInvite({
+        browser,
+        profileDir: motherCtx.profileDir,
+        account: motherCtx.account,
+        bridgeProxyUrl: motherCtx.bridgeProxyUrl,
+        chromePath: motherCtx.probeChromePath,
+        edgePath: motherCtx.probeEdgePath,
+        bravePath: motherCtx.probeBravePath,
+        shardxBinaryPath: motherCtx.probeShardxPath,
+        invitees: emailsToInvite,
+        ensureSharing: autoSetupMother,
+        onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2 · 母号] ${step}` }),
       });
-      if (login.ok) motherRes = await runMotherInvite();
+      motherRes = await runMotherInvite();
+      if (motherRes.status === "need_login" && autoLogin) {
+        const login = await ensureOffscreenSignedIn(motherId, {
+          autoLogin,
+          isCancelled: () => carpoolJobState.cancelled,
+          onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: mother.email, message: `[阶段2] ${msg}` }),
+        });
+        if (login.ok) motherRes = await runMotherInvite();
+      }
     }
 
     const famGroupId = mother.familyGroupId || motherRes.familyGroupId || `fam-${mother.id.slice(0, 8)}`;
@@ -5216,43 +5267,79 @@ async function handleCarpoolRunLoop(args) {
     summary.invitedEmails = [...invitedSet];
     emitCarpoolEvent({ type: "log", level: "ok", email: mother.email, message: `[阶段2] 母号已发出邀请：${summary.invitedEmails.length} 个（剩 ${motherRes.remainingSlots ?? "?"} 位）` });
 
-    // Stage 3: 子号并发静默登录 + 直达接受家庭组邀请（免翻邮件）
+    // Stage 3: 子号全并发直达接受邀请（优先纯 HTTP 5 并发秒入组，未登录/受阻经 2 路浏览器信号量兜底！）
     const acceptedLocalChildren = [];
     if (autoAcceptChildren && !carpoolJobState.cancelled) {
       const toAccept = readyChildren.filter((c) => invitedSet.has(c.email.toLowerCase()));
       if (toAccept.length > 0) {
-        emitCarpoolEvent({ type: "stage", stage: 3, message: `阶段 3/4：${toAccept.length} 个库内子号直达接受邀请（并发 ${concurrency}）…` });
-        await runWithConcurrency(toAccept, concurrency, async (ch) => {
+        const acceptConc = fastHttp ? Math.min(5, toAccept.length) : Math.min(concurrency, toAccept.length);
+        emitCarpoolEvent({ type: "stage", stage: 3, message: `阶段 3/4：${fastHttp ? "⚡ " : ""}${toAccept.length} 个库内子号直达接受邀请（并发 ${acceptConc}）…` });
+        await runWithConcurrency(toAccept, acceptConc, async (ch) => {
           if (carpoolJobState.cancelled) return;
           try {
-            const cCtx = await prepareOffscreenProbeContext(ch.id);
-            if (!existsSync(cCtx.profileDir) && autoLogin) {
-              await ensureOffscreenSignedIn(ch.id, {
-                autoLogin,
-                isCancelled: () => carpoolJobState.cancelled,
-                onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
+            const chProfileDir = accountProfileDir(ch);
+            let accRes = null;
+
+            const tryChildHttpAccept = async () => {
+              if (!fastHttp || !existsSync(chProfileDir) || browser.isProfileRunning(chProfileDir)) return null;
+              try {
+                const chProxy = await resolveHttpProxyUrlForAccount(ch);
+                return await httpProto.acceptFamilyInviteHttp({
+                  profileDir: chProfileDir,
+                  proxyUrl: chProxy,
+                  email: ch.email,
+                  motherEmail: mother.email,
+                  onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3 · ${ch.email}] ${step}` }),
+                });
+              } catch {
+                return null;
+              }
+            };
+
+            const fastAcc = await tryChildHttpAccept();
+            if (fastAcc && (fastAcc.ok || !fastAcc.fallbackToBrowser)) {
+              accRes = fastAcc;
+            }
+
+            if (!accRes) {
+              accRes = await probeBrowserSemaphore(async () => {
+                const cCtx = await prepareOffscreenProbeContext(ch.id);
+                if ((!existsSync(cCtx.profileDir) || fastAcc?.status === "need_login") && autoLogin) {
+                  const login = await ensureOffscreenSignedIn(ch.id, {
+                    autoLogin,
+                    isCancelled: () => carpoolJobState.cancelled,
+                    onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
+                  });
+                  // 补登完成后刚落盘新 Cookie，立刻尝试一次纯 HTTP 秒入组（省掉再启一次 Chrome）
+                  if (login.ok && fastHttp) {
+                    const retryHttp = await tryChildHttpAccept();
+                    if (retryHttp && (retryHttp.ok || !retryHttp.fallbackToBrowser)) return retryHttp;
+                  }
+                }
+                const runAccept = () => familyCarpool.acceptFamilyInviteForChild({
+                  browser,
+                  profileDir: cCtx.profileDir,
+                  account: cCtx.account,
+                  bridgeProxyUrl: cCtx.bridgeProxyUrl,
+                  chromePath: cCtx.probeChromePath,
+                  edgePath: cCtx.probeEdgePath,
+                  bravePath: cCtx.probeBravePath,
+                  shardxBinaryPath: cCtx.probeShardxPath,
+                  onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3 · ${ch.email}] ${step}` }),
+                });
+                let bRes = await runAccept();
+                if (bRes.status === "need_login" && autoLogin) {
+                  const login = await ensureOffscreenSignedIn(ch.id, {
+                    autoLogin,
+                    isCancelled: () => carpoolJobState.cancelled,
+                    onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
+                  });
+                  if (login.ok) bRes = await runAccept();
+                }
+                return bRes;
               });
             }
-            const runAccept = () => familyCarpool.acceptFamilyInviteForChild({
-              browser,
-              profileDir: cCtx.profileDir,
-              account: cCtx.account,
-              bridgeProxyUrl: cCtx.bridgeProxyUrl,
-              chromePath: cCtx.probeChromePath,
-              edgePath: cCtx.probeEdgePath,
-              bravePath: cCtx.probeBravePath,
-              shardxBinaryPath: cCtx.probeShardxPath,
-              onLog: (step) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3 · ${ch.email}] ${step}` }),
-            });
-            let accRes = await runAccept();
-            if (accRes.status === "need_login" && autoLogin) {
-              const login = await ensureOffscreenSignedIn(ch.id, {
-                autoLogin,
-                isCancelled: () => carpoolJobState.cancelled,
-                onLog: (msg) => emitCarpoolEvent({ type: "log", level: "info", email: ch.email, message: `[阶段3] ${msg}` }),
-              });
-              if (login.ok) accRes = await runAccept();
-            }
+
             if (accRes.ok) {
               summary.acceptedEmails.push(ch.email);
               acceptedLocalChildren.push(ch);
@@ -5265,7 +5352,7 @@ async function handleCarpoolRunLoop(args) {
               };
               if (targetGroup) cPatch.accountGroup = targetGroup;
               syncAccountCheckMetadata(ch.id, cPatch);
-              emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段3] ${ch.email} 已成功入组！` });
+              emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段3] ${accRes.mode === "http" ? "⚡ " : ""}${ch.email} 已成功入组！` });
               notifyMainRefresh();
             } else {
               summary.acceptFailed.push({ email: ch.email, reason: accRes.reason || accRes.error || accRes.status || "接受邀请失败" });
@@ -5279,24 +5366,30 @@ async function handleCarpoolRunLoop(args) {
       }
     }
 
-    // Stage 4: 子号自动重刷反重力套餐 Free → Google AI Ultra
+    // Stage 4: 子号 5 路并发重刷反重力套餐 Free → Google AI Ultra（~1.5s 全部完成）
     if (autoRefreshTier && acceptedLocalChildren.length > 0 && !carpoolJobState.cancelled) {
-      emitCarpoolEvent({ type: "stage", stage: 4, message: `阶段 4/4：正在为 ${acceptedLocalChildren.length} 个入组子号刷新反重力套餐（Free → Ultra）…` });
-      for (const ch of acceptedLocalChildren) {
-        if (carpoolJobState.cancelled) break;
-        const hasRt = Boolean(getVault().get(ch.id)?.refreshToken);
-        if (!hasRt) {
-          emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 尚未保存 RT，跳过套餐刷新` });
-          continue;
-        }
-        try {
-          const chk = await rtCheck({ accountId: ch.id, livePing: false });
-          summary.refreshedEmails.push({ email: ch.email, tier: chk?.tierLabel || "" });
-          emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段4] ${ch.email} 套餐已刷新 → ${chk?.tierLabel || chk?.checkStatus || "已检测"}` });
-          notifyMainRefresh();
-        } catch (err) {
-          emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 刷新失败：${String(err?.message || err)}` });
-        }
+      emitCarpoolEvent({ type: "stage", stage: 4, message: `阶段 4/4：⚡ 正在并发为 ${acceptedLocalChildren.length} 个入组子号刷新反重力套餐（Free → Ultra）…` });
+      const vaultHandle = getVault();
+      vaultHandle.beginBatch();
+      try {
+        await runWithConcurrency(acceptedLocalChildren, Math.min(5, acceptedLocalChildren.length), async (ch) => {
+          if (carpoolJobState.cancelled) return;
+          const hasRt = Boolean(vaultHandle.get(ch.id)?.refreshToken);
+          if (!hasRt) {
+            emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 尚未保存 RT，跳过套餐刷新` });
+            return;
+          }
+          try {
+            const chk = await rtCheck({ accountId: ch.id, livePing: false });
+            summary.refreshedEmails.push({ email: ch.email, tier: chk?.tierLabel || "" });
+            emitCarpoolEvent({ type: "log", level: "ok", email: ch.email, message: `[阶段4] ${ch.email} 套餐已刷新 → ${chk?.tierLabel || chk?.checkStatus || "已检测"}` });
+            notifyMainRefresh();
+          } catch (err) {
+            emitCarpoolEvent({ type: "log", level: "warn", email: ch.email, message: `[阶段4] ${ch.email} 刷新失败：${String(err?.message || err)}` });
+          }
+        });
+      } finally {
+        vaultHandle.endBatch();
       }
     }
 

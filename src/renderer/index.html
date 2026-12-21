@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.14.0</span>
+            <span class="ver-pill" id="app-ver-pill">v0.14.1</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -811,6 +811,10 @@
             <div class="fw-loop-footer">
               <input type="text" id="fw-external-emails" class="fw-ext-input" placeholder="选填：额外邀请外部 Gmail（逗号或空格分隔；自动关支付与自动确认入组仅对库内子号生效）" autocomplete="off">
               <div class="fw-loop-checks">
+                <label class="fw-check-item" title="默认开启：母号建家、开 Google One 共享、批量发邀、5 子号并发确认入组全部优先走纯 HTTP 协议（~6 秒整车、零开浏览器），遇未登录或特殊风控自动回落独立浏览器">
+                  <input type="checkbox" id="fw-opt-fast-http" checked>
+                  <span><strong>⚡ 纯 HTTP 极速拉家/入组</strong>（~6 秒整车，异常自动回落）</span>
+                </label>
                 <label class="fw-check-item" title="默认开启：入组前自动为已有支付资料的子号过 2FA/密码重验并关闭支付资料；后端硬保护绝不关闭母号或付费 Ultra/Pro 号">
                   <input type="checkbox" id="fw-opt-close-pay" checked>
                   <span>子号已有支付资料自动先关闭</span>
@@ -821,19 +825,20 @@
                 </label>
                 <label class="fw-check-item">
                   <input type="checkbox" id="fw-opt-accept" checked>
-                  <span>子号自动登录直达接受邀请</span>
+                  <span>子号自动直达接受邀请</span>
                 </label>
                 <label class="fw-check-item">
                   <input type="checkbox" id="fw-opt-refresh" checked>
-                  <span>入组后自动刷新套餐 (Free → Ultra)</span>
+                  <span>入组后并发刷新套餐 (Free → Ultra)</span>
                 </label>
               </div>
               <div class="fw-loop-actions">
                 <div class="fw-loop-opts-left">
                   <select id="fw-concurrency" class="fw-mini-select" aria-label="并发数">
                     <option value="1">并发 1</option>
-                    <option value="2" selected>并发 2（推荐）</option>
+                    <option value="2">并发 2（保守）</option>
                     <option value="3">并发 3</option>
+                    <option value="5" selected>并发 5（⚡纯HTTP满车推荐）</option>
                   </select>
                   <input type="text" id="fw-target-group" class="fw-mini-input" list="custom-group-datalist" placeholder="入组后移入分组（可选）" autocomplete="off">
                 </div>

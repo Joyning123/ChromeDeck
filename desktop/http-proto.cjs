@@ -1072,6 +1072,438 @@ async function extractOAuthTokenHttp({
   };
 }
 
+// ---------------------------------------------------------------- v0.14.1 纯 HTTP 家庭组拼车协议引擎（建家 / 开共享 / 发邀 / 并发入组）
+
+const FAMILY_RPC_HEADER = [null, null, ["v2", 18, null, ["googleaccount"]]];
+
+function extractFullWizTokens(html) {
+  const s = String(html || "");
+  return {
+    snlm: s.match(/"SNlM0e":"([^"]+)"/)?.[1] || "",
+    fsid: s.match(/"FdrFJe":"([^"]+)"/)?.[1] || "",
+    bl: s.match(/"cfb2h":"([^"]+)"/)?.[1] || "",
+    thykhd: s.match(/"thykhd":"([^"]+)"/)?.[1] || "",
+  };
+}
+
+/**
+ * 纯函数：解析 Google Boq/WIZ batchexecute 的 wrb.fr 响应行。
+ * 返回 { ok, found, data, errorCode, rawPayload }
+ */
+function parseWrbEnvelope(rawText, rpcId) {
+  const raw = String(rawText || "").replace(/^\)\]\}'\s*/, "");
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("[")) continue;
+    try {
+      const outer = JSON.parse(trimmed);
+      if (!Array.isArray(outer)) continue;
+      for (const item of outer) {
+        if (Array.isArray(item) && item[0] === "wrb.fr" && (!rpcId || item[1] === rpcId)) {
+          const payloadStr = typeof item[2] === "string" ? item[2] : null;
+          const errArr = Array.isArray(item[5]) ? item[5] : null;
+          const errorCode = errArr && Number.isFinite(Number(errArr[0])) ? Number(errArr[0]) : 0;
+          if (payloadStr !== null) {
+            let parsed = null;
+            try { parsed = JSON.parse(payloadStr); } catch { parsed = payloadStr; }
+            return { ok: errorCode === 0, found: true, data: parsed, errorCode, rawPayload: payloadStr };
+          }
+          return { ok: false, found: true, data: null, errorCode: errorCode || -1, rawPayload: "" };
+        }
+      }
+    } catch { /* ignore chunk length lines */ }
+  }
+  return { ok: false, found: false, data: null, errorCode: 0, rawPayload: "" };
+}
+
+/**
+ * 纯函数：从 ZcSlGc（待确认家庭组邀请列表）响应中提取各条邀请的 invitation_token（field 11）与母号信息。
+ * 优先匹配指定 motherEmail；未指定或未匹配到邮箱时返回首个有效邀请 token。
+ */
+function extractPendingInvitationTokens(zcSlGcData, motherEmail = "") {
+  const list = Array.isArray(zcSlGcData?.[1]) ? zcSlGcData[1] : (Array.isArray(zcSlGcData) ? zcSlGcData : []);
+  const items = [];
+  for (const xv of list) {
+    if (!Array.isArray(xv)) continue;
+    const h8a = Array.isArray(xv[0]) ? xv[0] : xv;
+    const token = typeof h8a?.[10] === "string" ? h8a[10].trim() : "";
+    if (!token) continue;
+    const role = Number(h8a?.[3]) || 3;
+    const appId = typeof h8a?.[6] === "string" && h8a[6] ? h8a[6] : "googleaccount";
+    // 从嵌套成员数组提取邀请方邮箱，方便精确匹配目标母号
+    const rawStr = JSON.stringify(xv);
+    const emails = [...new Set((rawStr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []).map((e) => e.toLowerCase()))];
+    items.push({ token, role, appId, emails });
+  }
+  const want = String(motherEmail || "").trim().toLowerCase();
+  let preferred = null;
+  if (want) {
+    preferred = items.find((it) => it.emails.includes(want)) || null;
+  }
+  if (!preferred && items.length > 0) preferred = items[0];
+  return { items, preferred };
+}
+
+/**
+ * 纯函数：解析 xN05r（母号批量发家庭组邀请）响应数据。
+ * data[1] 为成功创建的邀请条目，data[2] 为失败列表 [[email, [errCode]], ...]。
+ */
+function parseInviteMembersResponse(xN05rData, requestedEmails = []) {
+  const cleanReq = [...new Set((requestedEmails || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean))];
+  if (!Array.isArray(xN05rData)) {
+    return { ok: false, invitedEmails: [], failedItems: [] };
+  }
+  const failedMap = new Map();
+  const rawFailed = Array.isArray(xN05rData[2]) ? xN05rData[2] : [];
+  for (const f of rawFailed) {
+    if (!Array.isArray(f)) continue;
+    const em = String(f[0] || "").trim().toLowerCase();
+    const code = Array.isArray(f[1]) ? Number(f[1][0]) : Number(f[1] || 0);
+    if (em) failedMap.set(em, code);
+  }
+
+  const createdSet = new Set();
+  const rawCreated = Array.isArray(xN05rData[1]) ? xN05rData[1] : [];
+  for (const c of rawCreated) {
+    if (!Array.isArray(c)) continue;
+    const em = String(c[10] || (Array.isArray(c[1]) ? c[1][0] : "") || "").trim().toLowerCase();
+    if (em) createdSet.add(em);
+  }
+
+  const invitedEmails = [];
+  const failedItems = [];
+  for (const em of cleanReq) {
+    if (failedMap.has(em)) {
+      const code = failedMap.get(em);
+      failedItems.push({ email: em, code, reason: `邀请被拒（错误码 ${code || "unknown"}）` });
+    } else if (createdSet.size === 0 || createdSet.has(em)) {
+      invitedEmails.push(em);
+    }
+  }
+  // 若有额外成功返回但未在 cleanReq 精确匹配的条目一并计入
+  for (const em of createdSet) {
+    if (!invitedEmails.includes(em) && !failedMap.has(em)) invitedEmails.push(em);
+  }
+  return {
+    ok: invitedEmails.length > 0 || (cleanReq.length === 0),
+    invitedEmails,
+    failedItems,
+  };
+}
+
+async function callAccountSettingsRpc(jar, wizCtx, rpcId, payload, proxyUrl = "") {
+  const url = `https://myaccount.google.com/_/AccountSettingsUi/data/batchexecute?rpcids=${encodeURIComponent(rpcId)}${wizCtx.fsid ? `&f.sid=${encodeURIComponent(wizCtx.fsid)}` : ""}${wizCtx.bl ? `&bl=${encodeURIComponent(wizCtx.bl)}` : ""}&hl=en&rt=c`;
+  const body = new URLSearchParams({
+    "f.req": JSON.stringify([[[rpcId, JSON.stringify(payload), null, "generic"]]]),
+    at: wizCtx.snlm,
+  });
+  const auth = jar.sapisidHash("https://myaccount.google.com");
+  const res = await jarRequest(jar, url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      "x-same-domain": "1",
+      origin: "https://myaccount.google.com",
+      referer: "https://myaccount.google.com/family/details?hl=en",
+      ...(auth ? { authorization: auth } : {}),
+    },
+    body: body.toString(),
+    proxyUrl,
+    maxHops: 2,
+    timeoutMs: 18000,
+  });
+  const wrb = parseWrbEnvelope(res.text, rpcId);
+  return { status: res.status, ms: res.ms, ...wrb };
+}
+
+/**
+ * 纯 HTTP 开启 Google One 家庭共享（one.google.com F4mztc）。
+ */
+async function enableGoogleOneSharingHttp(jar, proxyUrl = "") {
+  const page = await jarRequest(jar, "https://one.google.com/settings?hl=en", { proxyUrl, timeoutMs: 18000 });
+  if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(page.url)) {
+    return { ok: false, sharingEnabled: "unknown", fallbackToBrowser: true, reason: "one_need_login" };
+  }
+  const alreadyOn = /Share Google One with family[\s\S]{0,700}(?:checked="true"|aria-checked="true")/i.test(page.text);
+  if (alreadyOn) {
+    return { ok: true, sharingEnabled: "yes", alreadyEnabled: true, fallbackToBrowser: false };
+  }
+  const wiz = extractFullWizTokens(page.text);
+  if (!wiz.snlm || !wiz.thykhd) {
+    return { ok: false, sharingEnabled: "unknown", fallbackToBrowser: true, reason: "one_tokens_missing" };
+  }
+  const rpcUrl = `https://one.google.com/_/SubscriptionsManagementUi/data/batchexecute?rpcids=F4mztc${wiz.fsid ? `&f.sid=${encodeURIComponent(wiz.fsid)}` : ""}${wiz.bl ? `&bl=${encodeURIComponent(wiz.bl)}` : ""}&hl=en&rt=c`;
+  const payload = [true, [[null, 1]], [null, [wiz.thykhd], 1]];
+  const body = new URLSearchParams({
+    "f.req": JSON.stringify([[["F4mztc", JSON.stringify(payload), null, "generic"]]]),
+    at: wiz.snlm,
+  });
+  const auth = jar.sapisidHash("https://one.google.com");
+  const rr = await jarRequest(jar, rpcUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      "x-same-domain": "1",
+      origin: "https://one.google.com",
+      referer: "https://one.google.com/settings?hl=en",
+      ...(auth ? { authorization: auth } : {}),
+    },
+    body: body.toString(),
+    proxyUrl,
+    maxHops: 2,
+    timeoutMs: 18000,
+  });
+  const wrb = parseWrbEnvelope(rr.text, "F4mztc");
+  if (rr.status === 200 && wrb.ok) {
+    return { ok: true, sharingEnabled: "yes", alreadyEnabled: false, fallbackToBrowser: false };
+  }
+  return {
+    ok: false,
+    sharingEnabled: "unknown",
+    fallbackToBrowser: true,
+    reason: `one_share_rpc_err:${wrb.errorCode || rr.status}`,
+  };
+}
+
+/**
+ * 纯 HTTP 母号一站式：建家（Wffnob + c5gch）+ 开启 Google One 家庭共享（F4mztc）+ 一次性批量发 1–5 份邀请（xN05r）。
+ * 零开浏览器，全程约 2.5–4.5 秒；遇未登录 / 需重验 / CVC 验证自动返回 fallbackToBrowser: true 交给浏览器接管。
+ */
+async function setupMotherAndInviteHttp({
+  profileDir,
+  proxyUrl = "",
+  email = "",
+  ensureSharing = true,
+  invitees = [],
+  onLog = null,
+}) {
+  const started = Date.now();
+  const log = (msg) => { if (typeof onLog === "function") onLog(msg); };
+  const cleanInvitees = [...new Set((invitees || []).map((e) => String(e || "").trim().toLowerCase()).filter((e) => e.includes("@")))].slice(0, 5);
+
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, status: "need_login", fallbackToBrowser: true, reason: ck.reason, mode: "http" };
+  }
+  const jar = createCookieJar(ck.cookies);
+
+  const page = await jarRequest(jar, "https://myaccount.google.com/family/details?hl=en", { proxyUrl, timeoutMs: 18000 });
+  if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(page.url)) {
+    return { ok: false, status: "need_login", fallbackToBrowser: true, reason: "母号 Cookie 已过期", mode: "http" };
+  }
+  const wiz = extractFullWizTokens(page.text);
+  if (!wiz.snlm) {
+    return { ok: false, status: "parse_failed", fallbackToBrowser: true, reason: "未获取到 AccountSettingsUi 令牌", mode: "http" };
+  }
+
+  const famBefore = parseFamilyDetailsHtml(page.url, page.text, email);
+  if (famBefore.role === "member") {
+    return { ok: false, status: "not_manager", fallbackToBrowser: false, reason: "该母号当前已是其他家庭组普通成员（非管理员）", mode: "http" };
+  }
+
+  // 1) 若尚未建家，走 Wffnob（取 auditToken）+ c5gch（确认建家）
+  let createdFamily = false;
+  if (famBefore.role === "none") {
+    log("⚡ [纯HTTP] 检测到母号尚未建家，正在直调 Wffnob + c5gch 自动建家…");
+    if (!wiz.thykhd) {
+      return { ok: false, status: "create_needs_browser", fallbackToBrowser: true, reason: "缺少建家令牌，切换浏览器建家", mode: "http" };
+    }
+    const pre = await callAccountSettingsRpc(jar, wiz, "Wffnob", [FAMILY_RPC_HEADER], proxyUrl);
+    const auditToken = Array.isArray(pre.data) && typeof pre.data[3] === "string" ? pre.data[3] : "";
+    if (!pre.ok || !auditToken) {
+      return { ok: false, status: "create_precheck_failed", fallbackToBrowser: true, reason: `建家预检需浏览器确认 (code=${pre.errorCode || pre.status})`, mode: "http" };
+    }
+    const crt = await callAccountSettingsRpc(jar, wiz, "c5gch", [FAMILY_RPC_HEADER, [auditToken], [null, [wiz.thykhd]]], proxyUrl);
+    if (!crt.ok) {
+      return { ok: false, status: "create_failed", fallbackToBrowser: true, reason: `纯 HTTP 建家返回 code=${crt.errorCode || crt.status}，切换浏览器处理`, mode: "http" };
+    }
+    createdFamily = true;
+    log("⚡ [纯HTTP] 母号建家成功！");
+  }
+
+  // 2) 开启 Google One 家庭共享（F4mztc）
+  let sharingEnabled = /sharing this plan with your family|sharing google one with your family/i.test(page.text) ? "yes" : "unknown";
+  if (ensureSharing && sharingEnabled !== "yes") {
+    log("⚡ [纯HTTP] 正在检查并开启 Google One 家庭共享…");
+    try {
+      const sh = await enableGoogleOneSharingHttp(jar, proxyUrl);
+      if (sh.ok) {
+        sharingEnabled = "yes";
+        log(sh.alreadyEnabled ? "⚡ [纯HTTP] Google One 家庭共享已处于开启状态。" : "⚡ [纯HTTP] 已开启 Google One 家庭共享！");
+      } else {
+        log(`⚠ [纯HTTP] Google One 共享开关未直接命中（${sh.reason || "将保持继续"}）。`);
+      }
+    } catch { /* non-fatal */ }
+  }
+
+  // 3) 若传入了子号列表，1 条 xN05r POST 一次性批量发出全部 1–5 份邀请！
+  const existingSet = new Set((famBefore.memberEmails || []).map((e) => e.toLowerCase()));
+  const skippedAlready = [];
+  const toSend = [];
+  for (const em of cleanInvitees) {
+    if (existingSet.has(em)) skippedAlready.push(em);
+    else toSend.push(em);
+  }
+
+  let invitedEmails = [];
+  let failedItems = [];
+  if (toSend.length > 0) {
+    log(`⚡ [纯HTTP] 正在单次 POST 向 ${toSend.length} 个子号批量发送邀请…`);
+    const entries = toSend.map((em) => [null, [em], null, 3, null, null, null, null, null, 1, em]);
+    const invRes = await callAccountSettingsRpc(jar, wiz, "xN05r", [FAMILY_RPC_HEADER, entries], proxyUrl);
+    if (!invRes.ok) {
+      return {
+        ok: false,
+        status: "invite_needs_browser",
+        fallbackToBrowser: true,
+        createdFamily,
+        sharingEnabled,
+        reason: `纯 HTTP 邀请返回 code=${invRes.errorCode || invRes.status}，自动切浏览器重试`,
+        mode: "http",
+      };
+    }
+    const parsedInv = parseInviteMembersResponse(invRes.data, toSend);
+    invitedEmails = parsedInv.invitedEmails;
+    failedItems = parsedInv.failedItems;
+    if (invitedEmails.length === 0 && failedItems.length > 0) {
+      // 全部被 Google 拒绝：回落浏览器给出完整可读提示或重验
+      return {
+        ok: false,
+        status: "invite_rejected",
+        fallbackToBrowser: true,
+        createdFamily,
+        sharingEnabled,
+        failedItems,
+        reason: failedItems.map((f) => `${f.email}: ${f.reason}`).join("；"),
+        mode: "http",
+      };
+    }
+    log(`⚡ [纯HTTP] 母号已发出 ${invitedEmails.length} 份邀请！${failedItems.length ? `（另有 ${failedItems.length} 份被拒）` : ""}`);
+  }
+
+  // 4) 回读一次 family/details 刷新精准空位与 familyGroupId
+  let remainingSlots = famBefore.remainingSlots;
+  let familyGroupId = "";
+  try {
+    const afterPage = await jarRequest(jar, "https://myaccount.google.com/family/details?hl=en", { proxyUrl, timeoutMs: 14000 });
+    const famAfter = parseFamilyDetailsHtml(afterPage.url, afterPage.text, email);
+    if (Number.isInteger(famAfter.remainingSlots) && famAfter.remainingSlots >= 0) {
+      remainingSlots = famAfter.remainingSlots;
+    }
+    const gidM = afterPage.text.match(/family\/member\/g\/(\d+)/i);
+    if (gidM) familyGroupId = `fam-${gidM[1].slice(0, 12)}`;
+  } catch { /* non-fatal */ }
+
+  return {
+    ok: true,
+    status: cleanInvitees.length > 0 ? "invited" : "ready",
+    fallbackToBrowser: false,
+    mode: "http",
+    createdFamily,
+    familyGroupId,
+    remainingSlots: Number.isInteger(remainingSlots) && remainingSlots >= 0 ? remainingSlots : null,
+    sharingEnabled,
+    invitedEmails,
+    skippedAlready,
+    failedItems,
+    ms: Date.now() - started,
+  };
+}
+
+/**
+ * 纯 HTTP 子号直达接受家庭组邀请（ZcSlGc 拉 invitation_token → SZ903d 确认入组）。
+ * 零开浏览器，全程约 1.5–2.5 秒，支持 5 个子号全并发入组！
+ */
+async function acceptFamilyInviteHttp({
+  profileDir,
+  proxyUrl = "",
+  email = "",
+  motherEmail = "",
+  onLog = null,
+}) {
+  const started = Date.now();
+  const log = (msg) => { if (typeof onLog === "function") onLog(msg); };
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, status: "need_login", fallbackToBrowser: true, reason: ck.reason, mode: "http" };
+  }
+  const jar = createCookieJar(ck.cookies);
+
+  const page = await jarRequest(jar, "https://myaccount.google.com/family/details?hl=en", { proxyUrl, timeoutMs: 18000 });
+  if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(page.url)) {
+    return { ok: false, status: "need_login", fallbackToBrowser: true, reason: "子号 Cookie 已过期", mode: "http" };
+  }
+  const wiz = extractFullWizTokens(page.text);
+  if (!wiz.snlm) {
+    return { ok: false, status: "parse_failed", fallbackToBrowser: true, reason: "未获取到子号 WIZ 令牌", mode: "http" };
+  }
+
+  const famNow = parseFamilyDetailsHtml(page.url, page.text, email);
+  if (famNow.role === "member") {
+    log(`⚡ [纯HTTP] ${email} 已在家庭组内，无需重复接受。`);
+    return { ok: true, status: "joined", alreadyJoined: true, fallbackToBrowser: false, mode: "http", ms: Date.now() - started };
+  }
+
+  // 拉取待确认邀请列表（若母号刚发完有短暂传播延迟，最多短重试 1 次 800ms）
+  let picked = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pend = await callAccountSettingsRpc(jar, wiz, "ZcSlGc", [null, null, true], proxyUrl);
+    if (pend.ok) {
+      const parsed = extractPendingInvitationTokens(pend.data, motherEmail);
+      if (parsed.preferred) {
+        picked = parsed.preferred;
+        break;
+      }
+    }
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+  if (!picked || !picked.token) {
+    return { ok: false, status: "no_invite", fallbackToBrowser: true, reason: "未查到待确认邀请（切换浏览器复查）", mode: "http", ms: Date.now() - started };
+  }
+
+  // 确认加入家庭组（SZ903d：field 1 = header，field 5 = invitation_token）
+  log(`⚡ [纯HTTP] ${email} 已获取邀请令牌，正在直调 SZ903d 确认入组…`);
+  const hdr = [null, null, ["v2", 18, null, [picked.appId || "googleaccount"]]];
+  const joinRes = await callAccountSettingsRpc(jar, wiz, "SZ903d", [hdr, null, null, null, picked.token], proxyUrl);
+  if (!joinRes.ok) {
+    return { ok: false, status: "join_rpc_failed", fallbackToBrowser: true, reason: `SZ903d 返回 code=${joinRes.errorCode || joinRes.status}`, mode: "http", ms: Date.now() - started };
+  }
+
+  // _.A_h 响应：field 3 (index 2) 存在说明入组受阻（如异国 / 12个月冷却 / 已在别家）
+  const errEnum = Array.isArray(joinRes.data) && joinRes.data[2] != null ? Number(joinRes.data[2]) : 0;
+  if (errEnum > 0) {
+    const errTextMap = {
+      1: "邀请无效或已过期",
+      2: "不在同一个支付国家/地区（请先关闭子号异国支付资料）",
+      3: "该账号已在另一个家庭组内",
+      4: "12 个月内只能切换一次家庭组",
+      5: "目标家庭组名额已满",
+      6: "账号年龄或类型不符合加入条件",
+    };
+    const msg = errTextMap[errEnum] || `Google 拒绝加入家庭组（错误码 ${errEnum}）`;
+    return {
+      ok: false,
+      status: "blocked",
+      fallbackToBrowser: !errTextMap[errEnum],
+      errorEnum: errEnum,
+      reason: msg,
+      mode: "http",
+      ms: Date.now() - started,
+    };
+  }
+
+  log(`⚡ [纯HTTP] ${email} 极速入组成功（${Date.now() - started}ms）！`);
+  return {
+    ok: true,
+    status: "joined",
+    fallbackToBrowser: false,
+    mode: "http",
+    ms: Date.now() - started,
+  };
+}
+
 module.exports = {
   teardownDpapiWorker,
   loadGoogleCookiesFromProfile,
@@ -1081,8 +1513,13 @@ module.exports = {
   jarRequest,
   parseFamilyDetailsHtml,
   extractOAuthCallbackFromBatchResponse,
+  parseWrbEnvelope,
+  extractPendingInvitationTokens,
+  parseInviteMembersResponse,
   probeAccountProfileHttp,
   probeFlowAndColabHttp,
   probeMotherStatusHttp,
   extractOAuthTokenHttp,
+  setupMotherAndInviteHttp,
+  acceptFamilyInviteHttp,
 };

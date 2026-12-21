@@ -218,3 +218,54 @@ test("v0.14.0: checkAntigravityAccount runs parallel load+quota and skips fetchA
   assert.equal(res.pingStatus, "ok");
   assert.ok(!calledPaths.some((p) => p.includes("fetchAvailableModels")), "direct ping succeeded so fetchAvailableModels should be skipped");
 });
+
+test("v0.14.1: parseWrbEnvelope decodes valid payloads and gRPC error codes", () => {
+  const okRaw = `)]}'\n95\n[["wrb.fr","ZcSlGc","[null,[[[null,null,null,3,null,null,\\"googleaccount\\",null,null,null,\\"tok_abc\\"]]]]",null,null,null,"generic"]]`;
+  const rOk = httpProto.parseWrbEnvelope(okRaw, "ZcSlGc");
+  assert.equal(rOk.ok, true);
+  assert.equal(rOk.found, true);
+  assert.equal(rOk.errorCode, 0);
+  assert.ok(Array.isArray(rOk.data));
+
+  const errRaw = `)]}'\n88\n[["wrb.fr","Wffnob",null,null,null,[9],"generic"]]`;
+  const rErr = httpProto.parseWrbEnvelope(errRaw, "Wffnob");
+  assert.equal(rErr.ok, false);
+  assert.equal(rErr.found, true);
+  assert.equal(rErr.errorCode, 9);
+});
+
+test("v0.14.1: extractPendingInvitationTokens prioritizes matching motherEmail and extracts field 11 token", () => {
+  const sampleData = [
+    null,
+    [
+      [[null, null, null, 3, null, null, "googleaccount", null, null, [[null, "other@gmail.com"]], "TOKEN_OTHER"]],
+      [[null, null, null, 3, null, null, "g1", null, null, [[null, "mother.ultra@gmail.com"]], "TOKEN_MOTHER_123"]],
+    ],
+  ];
+  const matched = httpProto.extractPendingInvitationTokens(sampleData, "mother.ultra@gmail.com");
+  assert.equal(matched.items.length, 2);
+  assert.equal(matched.preferred.token, "TOKEN_MOTHER_123");
+  assert.equal(matched.preferred.appId, "g1");
+
+  const fallback = httpProto.extractPendingInvitationTokens(sampleData, "notfound@gmail.com");
+  assert.equal(fallback.preferred.token, "TOKEN_OTHER");
+});
+
+test("v0.14.1: parseInviteMembersResponse separates succeeded invites and per-email rejections", () => {
+  const resp = [
+    null,
+    [
+      [null, ["ok1@gmail.com"], null, 3, null, null, null, null, null, 1, "ok1@gmail.com"],
+      [null, ["ok2@gmail.com"], null, 3, null, null, null, null, null, 1, "ok2@gmail.com"],
+    ],
+    [
+      ["bad@gmail.com", [2]],
+    ],
+  ];
+  const parsed = httpProto.parseInviteMembersResponse(resp, ["ok1@gmail.com", "ok2@gmail.com", "bad@gmail.com"]);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.invitedEmails, ["ok1@gmail.com", "ok2@gmail.com"]);
+  assert.equal(parsed.failedItems.length, 1);
+  assert.equal(parsed.failedItems[0].email, "bad@gmail.com");
+  assert.equal(parsed.failedItems[0].code, 2);
+});

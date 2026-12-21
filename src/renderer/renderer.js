@@ -10905,7 +10905,11 @@ byId("fw-setup-mother-btn")?.addEventListener("click", async () => {
   renderFamilyWorkbench();
   fwUpdateProgress(15, "母号正在建家并开启家庭共享…");
   try {
-    await invoke("carpool_setup_mother", { motherId: fwState.selectedMotherId, autoLogin: true });
+    await invoke("carpool_setup_mother", {
+      motherId: fwState.selectedMotherId,
+      autoLogin: true,
+      fastHttp: byId("fw-opt-fast-http")?.checked !== false,
+    });
     await loadWorkspace();
   } catch (err) {
     fwAppendLog("母号建家失败：" + String(err.message || err), "err");
@@ -10975,8 +10979,9 @@ byId("fw-run-loop-btn")?.addEventListener("click", async () => {
       autoSetupMother: byId("fw-opt-setup-mother")?.checked !== false,
       autoAcceptChildren: byId("fw-opt-accept")?.checked !== false,
       autoRefreshTier: byId("fw-opt-refresh")?.checked !== false,
+      fastHttp: byId("fw-opt-fast-http")?.checked !== false,
       autoLogin: true,
-      concurrency: Number(byId("fw-concurrency")?.value || 2),
+      concurrency: Number(byId("fw-concurrency")?.value || 5),
       targetGroup: String(byId("fw-target-group")?.value || "").trim(),
     });
     if (res?.ok) {
