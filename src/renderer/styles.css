@@ -3939,3 +3939,86 @@ body.mode-minimal .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr));
 .qt-block-item.is-low .qt-seg.is-on { background: var(--err-bar); }
 .qt-block-item.is-stale .qt-seg.is-on { background: var(--warn-bar); opacity: 0.55; }
 .quota-panel.is-historical .qt-segs { filter: grayscale(1); }
+
+/* v0.14.0 OAuth 零门槛配置卡片与防呆向导样式 */
+.oauth-fast-banner {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-2, var(--surface)));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oauth-fast-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.oauth-local-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--surface-3, rgba(127,127,127,0.12));
+}
+.oauth-local-badge.is-ready {
+  color: #0e7a4b;
+  background: rgba(16, 185, 129, 0.14);
+}
+[data-theme="obsidian"] .oauth-local-badge.is-ready,
+[data-theme="midnight"] .oauth-local-badge.is-ready,
+[data-theme="graphite"] .oauth-local-badge.is-ready {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.18);
+}
+.oauth-quick-paste-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.oauth-quick-paste-row input {
+  flex: 1;
+  min-width: 0;
+}
+.oauth-pitfall-note {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  background: rgba(245, 158, 11, 0.10);
+  border-left: 3px solid #f59e0b;
+}
+.oauth-wizard-dialog {
+  max-width: 580px;
+}
+.ow-card {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--surface));
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ow-card-primary {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-2, var(--surface)));
+}
+.ow-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}

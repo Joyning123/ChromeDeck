@@ -337,6 +337,10 @@
     async function startWebOAuth() {
       if (busy || oauthPending) return;
       const clientLabel = byId("rt-client-label").value || "antigravity";
+      if (clientLabel !== "custom" && typeof window.ensureOAuthClientReady === "function") {
+        const ready = await window.ensureOAuthClientReady(() => startWebOAuth());
+        if (!ready) return;
+      }
       const openFloating = getAutoFloating ? getAutoFloating() : true;
       const autoFill = current ? (getAutoFill ? getAutoFill() : true) : false;
       oauthManualInput.value = "";
@@ -759,6 +763,12 @@
     async function startBatch() {
       const ids = targetIdsForBatch();
       if (ids.length === 0 || batchRunning) return;
+      if (typeof window.ensureOAuthClientReady === "function") {
+        const ready = await window.ensureOAuthClientReady(() => startBatch());
+        if (!ready) return;
+      }
+      const concurrency = Math.max(1, Math.min(16, Number(byId("batch-concurrency")?.value) || 8));
+      const delayMs = Math.max(0, Number(byId("batch-delay")?.value ?? 300));
       batchRunning = true;
       window.bgTaskManager?.start("batch_rt", {
         title: "批量测 RT / 额度",
@@ -770,7 +780,7 @@
           invoke("rt_batch_cancel").catch(() => {});
         },
       });
-      window.bgTaskManager?.update("batch_rt", { current: 0, total: ids.length, text: `准备开始 (0/${ids.length})…` });
+      window.bgTaskManager?.update("batch_rt", { current: 0, total: ids.length, text: `⚡ ${concurrency} 并发准备中 (0/${ids.length})…` });
       byId("batch-start").disabled = true;
       byId("batch-cancel-run").hidden = false;
       byId("batch-cancel-run").disabled = false;
@@ -778,7 +788,7 @@
       batchProgressBox.hidden = false;
       batchLog.hidden = true;
       batchLog.replaceChildren();
-      batchFeedback.textContent = "正在串行执行，请勿关闭窗口…";
+      batchFeedback.textContent = `⚡ 正在以 ${concurrency} 并发执行（独立代理间 0 延迟），可点右上角「后台运行」…`;
       batchFeedback.classList.remove("rt-error");
       byId("batch-progress-label").textContent = "准备开始…";
       byId("batch-progress-num").textContent = `0 / ${ids.length}`;
@@ -788,16 +798,18 @@
         const result = await invoke("rt_batch_run", {
           mode: byId("batch-mode").value,
           accountIds: ids,
-          delayMs: Number(byId("batch-delay").value) || 1500,
+          concurrency,
+          delayMs,
           livePing: byId("batch-live-ping") ? byId("batch-live-ping").checked : true,
         });
         byId("batch-progress-fill").style.width = "100%";
-        byId("batch-progress-label").textContent = result.cancelled ? "已手动停止" : "批量执行完成";
+        const secStr = result.elapsedMs ? ` · 耗时 ${(result.elapsedMs / 1000).toFixed(1)}s` : "";
+        byId("batch-progress-label").textContent = (result.cancelled ? "已手动停止" : "批量执行完成") + secStr;
         byId("batch-progress-num").textContent = `${result.succeeded.length + result.failed.length} / ${result.total}`;
         const c = result.counts || {};
         const checkSummary = result.mode === "check"
-          ? `检测完成：🚀 实测可用 ${c.available || 0} · ⚠ 待验证 ${c.needs_verification || 0} · ✕ 地区/资格不符 ${c.ineligible || 0} · 🚫 封号/受限/失败 ${(c.restricted || 0) + result.failed.length}${result.cancelled ? "（已中断）" : ""}。`
-          : `成功 ${result.succeeded.length} 个，失败 ${result.failed.length} 个${result.cancelled ? "（已中断）" : ""}。`;
+          ? `检测完成${secStr}：🚀 实测可用 ${c.available || 0} · ⚠ 待验证 ${c.needs_verification || 0} · ✕ 地区/资格不符 ${c.ineligible || 0} · 🚫 封号/受限/失败 ${(c.restricted || 0) + result.failed.length}${result.cancelled ? "（已中断）" : ""}。`
+          : `成功 ${result.succeeded.length} 个，失败 ${result.failed.length} 个${secStr}${result.cancelled ? "（已中断）" : ""}。`;
         batchFeedback.textContent = checkSummary;
         batchFeedback.classList.toggle("rt-error", result.failed.length > 0 && result.succeeded.length === 0);
 
@@ -839,14 +851,16 @@
       window.accountWorkspace.onBatchProgress((payload) => {
         if (!payload || payload.phase !== "running") return;
         const pct = payload.total > 0 ? Math.round((payload.current / payload.total) * 100) : 0;
-        byId("batch-progress-label").textContent = `正在处理：${payload.email}`;
+        const speedStr = payload.speedPerSec ? ` · ${payload.speedPerSec} 号/秒` : "";
+        const etaStr = payload.etaSec > 0 ? ` · 预计剩 ${payload.etaSec}s` : "";
+        byId("batch-progress-label").textContent = `已完成：${payload.email}${speedStr}${etaStr}`;
         byId("batch-progress-num").textContent = `${payload.current} / ${payload.total}`;
         byId("batch-progress-fill").style.width = pct + "%";
-        batchFeedback.textContent = `已成功 ${payload.succeeded} · 失败 ${payload.failed}`;
+        batchFeedback.textContent = `⚡ ${payload.concurrency || 1} 并发 · 已成功 ${payload.succeeded} · 失败 ${payload.failed}${speedStr}${etaStr}`;
         window.bgTaskManager?.update("batch_rt", {
           current: payload.current,
           total: payload.total,
-          text: `${payload.current}/${payload.total} · ${payload.email}`,
+          text: `${payload.current}/${payload.total}${speedStr} · ${payload.email}`,
         });
       });
     }

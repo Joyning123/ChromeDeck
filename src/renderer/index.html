@@ -19,7 +19,7 @@
           <img class="brand-logo-img" src="assets/logo.png" alt="" aria-hidden="true">
           <div class="brand-text">
             <strong>账号工作台</strong>
-            <span class="ver-pill" id="app-ver-pill">v0.13.1</span>
+            <span class="ver-pill" id="app-ver-pill">v0.14.0</span>
           </div>
         </div>
         <button type="button" class="icon-ghost-btn" id="sidebar-collapse-btn" title="收起 / 展开侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
@@ -1420,11 +1420,21 @@
               <option value="all">全部已有 RT 的账号</option>
             </select>
           </label>
-          <label>账号间隔（防风控节流）
+          <label>并发线程数（不同代理 0 延迟）
+            <select id="batch-concurrency">
+              <option value="1">1 并发（纯串行）</option>
+              <option value="4">4 并发（稳妥）</option>
+              <option value="8" selected>8 并发（极速推荐）</option>
+              <option value="12">12 并发（高配多代理）</option>
+              <option value="16">16 并发（满速）</option>
+            </select>
+          </label>
+          <label>同出口 IP 间隔（防风控）
             <select id="batch-delay">
-              <option value="1000">1.0 秒</option>
-              <option value="1500" selected>1.5 秒（推荐）</option>
-              <option value="3000">3.0 秒（保守）</option>
+              <option value="0">0 ms（纯独立代理满速）</option>
+              <option value="300" selected>300 ms（推荐）</option>
+              <option value="1000">1.0 秒（保守）</option>
+              <option value="2000">2.0 秒（超保守）</option>
             </select>
           </label>
           <div class="batch-stat-box">
@@ -1718,9 +1728,26 @@
         </section>
 
         <section class="rt-section">
-          <h3>4. OAuth 客户端凭据（环境变量 / 本地加密配置）</h3>
+          <h3>4. OAuth 客户端凭据（一键自动识别 / 配置口令 / 本地加密）</h3>
           <p id="set-oauth-status" class="cell-secondary">正在读取 OAuth 客户端配置状态…</p>
-          <p class="cell-secondary">开源版不内置硬编码密钥：纯 Chrome 多开与代理管理<strong>不需要填</strong>；仅需一键网页授权拿 RT 或查额度时配置（本机 Windows DPAPI 加密保存）。</p>
+          <div class="oauth-fast-banner">
+            <div class="oauth-fast-banner-head">
+              <div>
+                <strong>⚡ 新手零门槛配置（推荐）</strong>
+                <span id="set-oauth-local-badge" class="oauth-local-badge">正在检测本机 Antigravity…</span>
+              </div>
+              <div class="rt-row rt-row-start">
+                <button type="button" class="mini-btn primary-mini" id="detect-oauth-local-btn">⚡ 一键从本机 Antigravity 自动识别</button>
+                <button type="button" class="mini-btn" id="detect-oauth-pick-btn">手动选目录</button>
+                <button type="button" class="mini-btn" id="copy-oauth-share-btn" title="生成一行 cdeck-oauth:// 口令分享给群友，粘贴即可秒配好">📋 复制配置口令</button>
+              </div>
+            </div>
+            <div class="oauth-quick-paste-row">
+              <input id="set-oauth-quick-paste" type="text" autocomplete="off" spellcheck="false" placeholder="或者直接粘贴群友分享的 cdeck-oauth://... 口令 / JSON / .env 整段文本，一键识别保存">
+              <button type="button" class="mini-btn" id="apply-oauth-quick-paste-btn">一键识别并保存</button>
+            </div>
+            <p class="oauth-pitfall-note">⚠ <strong>避坑提示</strong>：如果要刷新 / 提取 Antigravity 的 RT，<strong>必须使用 Antigravity 同款客户端</strong>（点上方「一键自动识别」或粘贴群友口令 1 秒搞定）；自己去 Google Cloud Console 新建 OAuth 客户端会导致刷新 RT 报 <code>unauthorized_client</code>！</p>
+          </div>
           <div class="rt-manual-grid">
             <label>默认 OAuth Client ID
               <input id="set-oauth-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="例如：xxxx.apps.googleusercontent.com">
@@ -1733,7 +1760,7 @@
             </label>
           </div>
           <div class="rt-row rt-row-start">
-            <button type="button" class="mini-btn primary-mini" id="import-oauth-json-btn">导入 OAuth JSON</button>
+            <button type="button" class="mini-btn" id="import-oauth-json-btn">导入 OAuth JSON 文件</button>
             <button type="button" class="mini-btn" id="test-oauth-client-btn">测试 OAuth 连通与凭据</button>
             <button type="button" class="mini-btn" id="clear-oauth-client-btn">清除本地保存的 OAuth 凭据（回退环境变量）</button>
           </div>
@@ -1742,8 +1769,8 @@
             <summary>不知道 OAuth Client ID / Secret 怎么填？点此展开 3 步说明</summary>
             <ol class="oauth-guide-list">
               <li>如果你只用 ChromeDeck 做 <strong>多开隔离 Chrome、独立代理、密码/2FA 自动填表、默认 Chrome 热切</strong>，此处完全可以留空。</li>
-              <li>若需网页一键授权获取 RT 或实时查额度：点上方「导入 OAuth JSON」直接选择 Google Cloud Console 下载的桌面端 <code>client_secret_*.json</code>，或从 CLIProxyAPI / Antigravity 配置文件一键提取。</li>
-              <li>也支持通过系统环境变量 <code>CAW_OAUTH_CLIENT_ID</code> 与 <code>CAW_OAUTH_CLIENT_SECRET</code> 注入（免落盘）。</li>
+              <li>若需网页一键授权拿 RT 或实时查额度：已装 Antigravity 直接点上方 <strong>「⚡ 一键从本机 Antigravity 自动识别」</strong>（约 1 秒自动扫描并校验入库，本机 DPAPI 加密保存）。</li>
+              <li>没装 Antigravity 的电脑：找已配好的朋友点「📋 复制配置口令」，粘贴到上方输入框一键识别；或直接导入带 <code>client_id</code> 的 <code>antigravity_tokens.json</code> 也会自动吸取。</li>
             </ol>
           </details>
         </section>
@@ -2230,13 +2257,15 @@
               <option value="1">1 个（同 IP 最稳妥）</option>
               <option value="2" selected>2 个（独立代理推荐）</option>
               <option value="3">3 个（多代理快速）</option>
+              <option value="4">4 个（多独立代理高速）</option>
+              <option value="6">6 个（纯 HTTP / 大内存极速）</option>
             </select>
           </label>
           <label>账号间隔（防风控节流）
             <select id="ao-delay">
-              <option value="2000">2–3.5 秒（较快）</option>
-              <option value="4000" selected>4–5.5 秒（推荐）</option>
-              <option value="7500">7.5–9 秒（保守）</option>
+              <option value="1500">1.5–2.5 秒（极速）</option>
+              <option value="3000" selected>3–4 秒（推荐）</option>
+              <option value="6000">6–7 秒（保守）</option>
             </select>
           </label>
           <label>浏览器运行方式
@@ -2251,6 +2280,11 @@
           <span id="ao-target-count" class="rt-value">预计处理：0 个账号</span>
           <span id="ao-proxy-hint" class="cell-secondary"></span>
         </div>
+
+        <label class="checkbox-line" id="ao-fast-http-wrap">
+          <input type="checkbox" id="ao-fast-http" checked>
+          <span><strong>⚡ 已登录账号优先走纯 HTTP 极速提 RT</strong>（~3 秒/号、零开浏览器；未登录或需 2FA/补验自动无感切独立浏览器）</span>
+        </label>
 
         <label class="checkbox-line" id="ao-auto-check-wrap">
           <input type="checkbox" id="ao-auto-check" checked>
@@ -3055,6 +3089,51 @@
     <button type="button" class="mini-btn" id="bg-capsule-expand">展开</button>
     <button type="button" class="mini-btn danger-mini" id="bg-capsule-stop">停止</button>
   </div>
+
+  <!-- 傻瓜式 OAuth 客户端一键配置向导弹窗 -->
+  <dialog id="oauth-wizard-dialog" class="rt-dialog oauth-wizard-dialog" aria-labelledby="ow-title">
+    <form id="oauth-wizard-form">
+      <header class="dialog-header">
+        <div>
+          <h2 id="ow-title">⚡ 1 秒配好 OAuth 客户端凭据</h2>
+          <p class="view-count">授权拿 RT 与实时测额度需要配套的 OAuth 客户端凭据（仅本地 Windows DPAPI 加密保存，绝不上传）。</p>
+        </div>
+        <button type="button" id="ow-close" class="icon-button" aria-label="关闭">×</button>
+      </header>
+      <div class="rt-body">
+        <div class="ow-card ow-card-primary">
+          <div class="ow-card-head">
+            <strong>方式一：一键从本机已安装的 Antigravity 自动识别（最推荐）</strong>
+            <span id="ow-local-badge" class="oauth-local-badge">检测中…</span>
+          </div>
+          <p class="cell-secondary">直接读取你电脑上已安装的 Antigravity 桌面客户端配置并在线校验，无需去 Google Cloud 折腾任何页面。</p>
+          <div class="rt-row rt-row-start">
+            <button type="button" class="button primary" id="ow-detect-btn">⚡ 一键自动识别并保存</button>
+            <button type="button" class="button" id="ow-pick-dir-btn">手动选择 Antigravity 目录</button>
+          </div>
+        </div>
+
+        <div class="ow-card">
+          <div class="ow-card-head">
+            <strong>方式二：粘贴「配置口令」或导入 JSON 文件（未装 Antigravity 适用）</strong>
+          </div>
+          <p class="cell-secondary">找已配好的群友点「复制配置口令」发给你，或直接拖入 / 选择 <code>client_secret.json</code> / <code>antigravity_tokens.json</code>。</p>
+          <div class="oauth-quick-paste-row">
+            <input id="ow-paste-input" type="text" autocomplete="off" spellcheck="false" placeholder="粘贴 cdeck-oauth://v1.... 口令、JSON 或两行 client_id / client_secret">
+            <button type="button" class="mini-btn primary-mini" id="ow-paste-apply-btn">识别并保存</button>
+            <button type="button" class="mini-btn" id="ow-import-file-btn">选文件</button>
+          </div>
+        </div>
+
+        <p class="oauth-pitfall-note">⚠ <strong>重要防踩坑</strong>：测/刷 Antigravity RT <strong>必须用 Antigravity 同款客户端</strong>；切勿自己在 Google Cloud Console 新建 OAuth 客户端来刷新 Antigravity RT，否则 Google 会拦截并报 <code>unauthorized_client</code>。</p>
+        <p id="ow-feedback" class="cell-secondary" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" id="ow-open-settings" class="button">打开完整手动设置</button>
+        <button type="button" id="ow-cancel" class="button">暂不配置</button>
+      </footer>
+    </form>
+  </dialog>
 
   <!-- 悬浮 Toast 通知栈 -->
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>

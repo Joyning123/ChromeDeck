@@ -200,10 +200,30 @@ function createOAuthClientStore({ directory, cipher = null }) {
  */
 function parseOAuthClientJson(rawInput) {
   const text = String(rawInput || "").trim().replace(/^\uFEFF/, "");
-  if (!text) throw new Error("内容为空，请选择或粘贴 Google OAuth 客户端 JSON。");
+  if (!text) throw new Error("内容为空，请选择或粘贴 Google OAuth 客户端 JSON 或配置口令。");
   let clientId = "";
   let clientSecret = "";
   let sourceType = "json";
+
+  // 优先识别一键分享「配置口令」（cdeck-oauth://v1.<base64url>）
+  const tokenMatch = text.match(/cdeck-oauth:\/\/v1\.([A-Za-z0-9_-]{16,})/i);
+  if (tokenMatch) {
+    try {
+      const decoded = JSON.parse(Buffer.from(tokenMatch[1], "base64url").toString("utf8"));
+      clientId = String(decoded?.id || decoded?.client_id || decoded?.clientId || "").trim();
+      clientSecret = String(decoded?.s || decoded?.client_secret || decoded?.clientSecret || "").trim();
+      if (clientId) {
+        return {
+          clientId,
+          clientSecret,
+          sourceType: "share_token",
+          hasClientSecret: Boolean(clientSecret),
+        };
+      }
+    } catch {
+      throw new Error("配置口令格式损坏，请确认已完整复制 cdeck-oauth://v1.... 口令。");
+    }
+  }
 
   if (text.startsWith("{") || text.startsWith("[")) {
     let parsed;
@@ -337,8 +357,13 @@ function createVault(options) {
   const cipher = options.cipher || null;
   const file = path.join(directory, VAULT_FILE);
   const encryptionOn = () => Boolean(cipher && cipher.available && cipher.encrypt && cipher.decrypt);
+  const BATCH_FLUSH_EVERY = 12;
+  let batchDepth = 0;
+  let batchVault = null;
+  let batchDirtyCount = 0;
 
   function readRaw() {
+    if (batchDepth > 0 && batchVault) return batchVault;
     if (!fs.existsSync(file)) return emptyVault();
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -368,6 +393,35 @@ function createVault(options) {
     const temporary = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(vault, null, 2) + "\n", "utf8");
     fs.renameSync(temporary, file);
+  }
+
+  function beginBatch() {
+    if (batchDepth === 0) {
+      batchVault = readRaw();
+      batchDirtyCount = 0;
+    }
+    batchDepth += 1;
+  }
+
+  function flush() {
+    if (batchVault && batchDirtyCount > 0) {
+      upgradePlaintextEntries(batchVault);
+      writeRaw(batchVault);
+      batchDirtyCount = 0;
+    }
+  }
+
+  function endBatch() {
+    if (batchDepth <= 0) return;
+    batchDepth -= 1;
+    if (batchDepth === 0) {
+      try {
+        flush();
+      } finally {
+        batchVault = null;
+        batchDirtyCount = 0;
+      }
+    }
   }
 
   function encode(record) {
@@ -425,6 +479,13 @@ function createVault(options) {
   function put(accountId, record) {
     const vault = readRaw();
     vault.entries[accountId] = encode(record);
+    if (batchDepth > 0 && batchVault) {
+      batchDirtyCount += 1;
+      if (batchDirtyCount >= BATCH_FLUSH_EVERY) {
+        flush();
+      }
+      return record;
+    }
     upgradePlaintextEntries(vault);
     writeRaw(vault);
     return record;
@@ -437,6 +498,13 @@ function createVault(options) {
     for (const { accountId, record } of pairs) {
       vault.entries[accountId] = encode(record);
     }
+    if (batchDepth > 0 && batchVault) {
+      batchDirtyCount += pairs.length;
+      if (batchDirtyCount >= BATCH_FLUSH_EVERY) {
+        flush();
+      }
+      return;
+    }
     upgradePlaintextEntries(vault);
     writeRaw(vault);
   }
@@ -445,6 +513,10 @@ function createVault(options) {
     const vault = readRaw();
     if (!vault.entries[accountId]) return false;
     delete vault.entries[accountId];
+    if (batchDepth > 0 && batchVault) {
+      batchDirtyCount += 1;
+      return true;
+    }
     writeRaw(vault);
     return true;
   }
@@ -521,7 +593,7 @@ function createVault(options) {
     };
   }
 
-  return { file, get, put, putMany, remove, list, exportAll, summary, readAll };
+  return { file, get, put, putMany, remove, list, exportAll, summary, readAll, beginBatch, flush, endBatch };
 }
 
 function maskToken(value) {
@@ -1307,10 +1379,20 @@ function summarizeIneligibleCode(code) {
  */
 async function checkAntigravityAccount(record, accessToken, fetchImpl, options = {}) {
   const livePing = options?.livePing !== false;
+  const parallelQuota = options?.parallelQuota !== false;
+  const fastPing = options?.fastPing !== false;
+  const cachedProjectId = String(record?.projectId || "").trim();
   const diagnostics = [];
   let loadJson = null;
   let loadErr = null;
   let usedHost = QUOTA_HOSTS[0];
+
+  // 若已有缓存 projectId，loadCodeAssist 与主 host 的 retrieveUserQuotaSummary 并行发出，立省 1 个完整 RTT
+  let preQuotaPromise = null;
+  if (parallelQuota && cachedProjectId) {
+    preQuotaPromise = requestQuota(QUOTA_HOSTS[0], accessToken, cachedProjectId, fetchImpl)
+      .catch((err) => ({ ok: false, status: 0, json: null, text: String(err?.message || err) }));
+  }
 
   for (const host of QUOTA_HOSTS) {
     const res = await loadCodeAssist(host, accessToken, fetchImpl);
@@ -1328,7 +1410,7 @@ async function checkAntigravityAccount(record, accessToken, fetchImpl, options =
     (typeof loadJson?.cloudaicompanionProject === "string" && loadJson.cloudaicompanionProject.trim()) ||
     (typeof loadJson?.response?.cloudaicompanionProject === "string" && loadJson.response.cloudaicompanionProject.trim()) ||
     (typeof loadJson?.project === "string" && loadJson.project.trim()) ||
-    record?.projectId ||
+    cachedProjectId ||
     ""
   );
   const currentTierId = String(loadJson?.currentTier?.id || "").trim();
@@ -1356,23 +1438,49 @@ async function checkAntigravityAccount(record, accessToken, fetchImpl, options =
   let groups = [];
   let quotaErr = null;
   let quotaHost = usedHost;
-  const quotaOrder = [usedHost, ...QUOTA_HOSTS.filter((h) => h !== usedHost)];
-  for (const host of quotaOrder) {
-    const attempt = await requestQuota(host, accessToken, projectId, fetchImpl);
-    quotaHost = host;
-    if (attempt.ok && attempt.json) {
-      groups = quotaGroupsFrom(attempt.json);
-      if (groups.length > 0) {
+  let usedPreQuota = false;
+
+  if (preQuotaPromise && projectId === cachedProjectId) {
+    const preAttempt = await preQuotaPromise;
+    if (preAttempt && preAttempt.ok && preAttempt.json) {
+      const preGroups = quotaGroupsFrom(preAttempt.json);
+      if (preGroups.length > 0) {
+        groups = preGroups;
+        quotaHost = QUOTA_HOSTS[0];
         quotaErr = null;
-        break;
+        usedPreQuota = true;
       }
-      diagnostics.push(host.replace("https://", "") + " quota HTTP 200（无额度组）");
-    } else {
-      quotaErr = parseRpcError(attempt.json, attempt.text);
+    } else if (preAttempt && (preAttempt.status === 401 || preAttempt.status === 403)) {
+      quotaHost = QUOTA_HOSTS[0];
+      quotaErr = parseRpcError(preAttempt.json, preAttempt.text);
       if (quotaErr.validationRequired) validationRequired = true;
       if (!validationUrl && quotaErr.validationUrl) validationUrl = quotaErr.validationUrl;
-      diagnostics.push(host.replace("https://", "") + " quota HTTP " + attempt.status + (quotaErr.reason ? " " + quotaErr.reason : ""));
-      if (attempt.status === 403 || attempt.status === 401) break;
+      diagnostics.push(quotaHost.replace("https://", "") + " quota HTTP " + preAttempt.status + (quotaErr.reason ? " " + quotaErr.reason : ""));
+      usedPreQuota = true;
+    }
+  } else if (preQuotaPromise) {
+    preQuotaPromise.catch(() => {});
+  }
+
+  if (!usedPreQuota) {
+    const quotaOrder = [usedHost, ...QUOTA_HOSTS.filter((h) => h !== usedHost)];
+    for (const host of quotaOrder) {
+      const attempt = await requestQuota(host, accessToken, projectId, fetchImpl);
+      quotaHost = host;
+      if (attempt.ok && attempt.json) {
+        groups = quotaGroupsFrom(attempt.json);
+        if (groups.length > 0) {
+          quotaErr = null;
+          break;
+        }
+        diagnostics.push(host.replace("https://", "") + " quota HTTP 200（无额度组）");
+      } else {
+        quotaErr = parseRpcError(attempt.json, attempt.text);
+        if (quotaErr.validationRequired) validationRequired = true;
+        if (!validationUrl && quotaErr.validationUrl) validationUrl = quotaErr.validationUrl;
+        diagnostics.push(host.replace("https://", "") + " quota HTTP " + attempt.status + (quotaErr.reason ? " " + quotaErr.reason : ""));
+        if (attempt.status === 403 || attempt.status === 401) break;
+      }
     }
   }
 
@@ -1444,48 +1552,75 @@ async function checkAntigravityAccount(record, accessToken, fetchImpl, options =
   if (livePing && checkStatus === "available") {
     let pingModels = FALLBACK_PING_MODELS;
     let modelGateBlocked = false;
-    try {
-      const modRes = await fetchAvailableModels(quotaHost, accessToken, projectId, fetchImpl);
-      if (modRes.ok && modRes.json) {
-        pingModels = pickCheapestPingModels(modRes.json);
-      } else if (modRes.status === 403 || modRes.status === 401) {
-        const modErr = parseRpcError(modRes.json, modRes.text);
-        pingCheckedAt = new Date().toISOString();
-        diagnostics.push(quotaHost.replace("https://", "") + " fetchModels HTTP " + modRes.status + (modErr.reason ? " " + modErr.reason : ""));
-        if (modErr.validationRequired) {
-          modelGateBlocked = true;
-          checkStatus = "needs_verification";
-          antigravityState = "needs_verification";
-          validationRequired = true;
-          if (!validationUrl && modErr.validationUrl) validationUrl = modErr.validationUrl;
-          pingStatus = "validation_required";
-          pingReason = modErr.reason || "VALIDATION_REQUIRED";
-          summaryError = "实测模型权限触发验证（VALIDATION_REQUIRED）";
-        } else if (modErr.locationBlocked) {
-          modelGateBlocked = true;
-          checkStatus = "ineligible";
-          antigravityState = "ineligible";
-          pingStatus = "location_blocked";
-          pingReason = modErr.reason || "LOCATION_NOT_ELIGIBLE";
-          summaryError = "实测地区不支持（" + pingReason + "）";
-        } else if (modRes.status === 403 || modErr.accountBanned) {
-          modelGateBlocked = true;
-          checkStatus = "restricted";
-          antigravityState = "restricted";
-          pingStatus = "banned";
-          pingReason = modErr.reason || "PERMISSION_DENIED";
-          summaryError = "实测已封号/停用：" + summarizeBanReason(modErr) + (modErr.message ? " — " + modErr.message.slice(0, 140) : "");
+    let ping = null;
+    let triedDirectModel = "";
+
+    // 极速直连模式：优先直接向最轻量 flash 模型发 1 条 ping，省掉 1 轮 fetchAvailableModels RTT；
+    // 若直连 ping 返回模型不可用/普通错误，再回落拉模型列表并排除已测失败模型重测，准确率与原逻辑完全等价。
+    if (fastPing) {
+      triedDirectModel = FALLBACK_PING_MODELS[0];
+      try {
+        const directPing = await probeInferencePing(quotaHost, accessToken, {
+          projectId,
+          models: [triedDirectModel],
+          fetchImpl,
+        });
+        if (directPing && directPing.status !== "error") {
+          ping = directPing;
         }
+      } catch { /* fall through to fetchAvailableModels */ }
+    }
+
+    if (!ping) {
+      try {
+        const modRes = await fetchAvailableModels(quotaHost, accessToken, projectId, fetchImpl);
+        if (modRes.ok && modRes.json) {
+          pingModels = pickCheapestPingModels(modRes.json);
+        } else if (modRes.status === 403 || modRes.status === 401) {
+          const modErr = parseRpcError(modRes.json, modRes.text);
+          pingCheckedAt = new Date().toISOString();
+          diagnostics.push(quotaHost.replace("https://", "") + " fetchModels HTTP " + modRes.status + (modErr.reason ? " " + modErr.reason : ""));
+          if (modErr.validationRequired) {
+            modelGateBlocked = true;
+            checkStatus = "needs_verification";
+            antigravityState = "needs_verification";
+            validationRequired = true;
+            if (!validationUrl && modErr.validationUrl) validationUrl = modErr.validationUrl;
+            pingStatus = "validation_required";
+            pingReason = modErr.reason || "VALIDATION_REQUIRED";
+            summaryError = "实测模型权限触发验证（VALIDATION_REQUIRED）";
+          } else if (modErr.locationBlocked) {
+            modelGateBlocked = true;
+            checkStatus = "ineligible";
+            antigravityState = "ineligible";
+            pingStatus = "location_blocked";
+            pingReason = modErr.reason || "LOCATION_NOT_ELIGIBLE";
+            summaryError = "实测地区不支持（" + pingReason + "）";
+          } else if (modRes.status === 403 || modErr.accountBanned) {
+            modelGateBlocked = true;
+            checkStatus = "restricted";
+            antigravityState = "restricted";
+            pingStatus = "banned";
+            pingReason = modErr.reason || "PERMISSION_DENIED";
+            summaryError = "实测已封号/停用：" + summarizeBanReason(modErr) + (modErr.message ? " — " + modErr.message.slice(0, 140) : "");
+          }
+        }
+      } catch { /* fallback to default flash models */ }
+      if (triedDirectModel && Array.isArray(pingModels) && pingModels.length > 1) {
+        const filtered = pingModels.filter((m) => m !== triedDirectModel);
+        if (filtered.length > 0) pingModels = filtered;
       }
-    } catch { /* fallback to default flash models */ }
+    }
 
     if (!modelGateBlocked) {
       try {
-        const ping = await probeInferencePing(quotaHost, accessToken, {
-          projectId,
-          models: pingModels,
-          fetchImpl,
-        });
+        if (!ping) {
+          ping = await probeInferencePing(quotaHost, accessToken, {
+            projectId,
+            models: pingModels,
+            fetchImpl,
+          });
+        }
         pingCheckedAt = new Date().toISOString();
         pingStatus = ping.status;
         pingModel = ping.model || "";

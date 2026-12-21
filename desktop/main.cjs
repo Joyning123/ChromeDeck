@@ -19,6 +19,8 @@ const familyCarpool = require("./family-carpool.cjs");
 const fingerprintMod = require("./fingerprint.cjs");
 const fivesimMod = require("./fivesim.cjs");
 const floatingMod = require("./floating.cjs");
+const httpProto = require("./http-proto.cjs");
+const oauthDetect = require("./oauth-detect.cjs");
 const oauthMod = require("./oauth.cjs");
 const profileProbe = require("./profile-probe.cjs");
 const proxyBridge = require("./proxy-bridge.cjs");
@@ -258,6 +260,91 @@ async function transportForAccount(accountId) {
   return createTransport(acc.networkMode, proxyUrl);
 }
 
+let systemProxyCache = { url: "", at: 0 };
+
+async function resolveSystemProxyCached() {
+  const now = Date.now();
+  if (now - systemProxyCache.at < 15000) return systemProxyCache.url;
+  let resolved = "";
+  try {
+    const raw = await session.defaultSession.resolveProxy("https://www.google.com");
+    resolved = httpProto.parseElectronProxyResolution(raw);
+  } catch {
+    resolved = "";
+  }
+  systemProxyCache = { url: resolved, at: now };
+  return resolved;
+}
+
+/**
+ * 为纯 HTTP 协议引擎解析目标账号对应的裸代理 URL：
+ * - direct：返回 ""（强制直连）
+ * - proxy：返回该账号独立 HTTP/SOCKS5 代理（含账密，走 proxyBridge.openTunnel）
+ * - system：查询 Electron 系统代理（自动识别 Clash / v2rayN / PAC）
+ */
+async function resolveHttpProxyUrlForAccount(account) {
+  const mode = account?.networkMode || "system";
+  if (mode === "direct") return "";
+  if (mode === "proxy") {
+    const { proxyUrl } = resolveEffectiveProxy(account);
+    if (proxyUrl) return proxyUrl;
+  }
+  return resolveSystemProxyCached();
+}
+
+function exitIpBucketKey(account) {
+  if (!account) return "__system__";
+  if (account.networkMode === "proxy") {
+    const { proxyUrl } = resolveEffectiveProxy(account);
+    if (proxyUrl) {
+      try {
+        const u = new URL(proxyUrl);
+        return `proxy:${u.hostname}:${u.port || ""}`;
+      } catch {
+        return `proxy:${proxyUrl}`;
+      }
+    }
+  }
+  return account.networkMode === "direct" ? "__direct__" : "__system__";
+}
+
+function createPerKeyPacer(minGapMs) {
+  const gap = Math.max(0, Number(minGapMs) || 0);
+  const nextReadyByKey = new Map();
+  return async (key) => {
+    if (gap <= 0) return;
+    const now = Date.now();
+    const prevReady = nextReadyByKey.get(key) || 0;
+    const scheduled = Math.max(now, prevReady);
+    nextReadyByKey.set(key, scheduled + gap);
+    const wait = scheduled - now;
+    if (wait > 0) {
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  };
+}
+
+function createSemaphore(limit) {
+  const max = Math.max(1, Number(limit) || 1);
+  let active = 0;
+  const waiters = [];
+  return async (fn) => {
+    if (active >= max) {
+      await new Promise((resolve) => waiters.push(resolve));
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = waiters.shift();
+      if (next) next();
+    }
+  };
+}
+
+const probeBrowserSemaphore = createSemaphore(2);
+
 // ---------------------------------------------------------------- 账号与浏览器操作
 
 const ENV_CACHE_TTL_MS = 60000;
@@ -436,6 +523,7 @@ async function handleWorkspaceData(args) {
     proxyUsedHosts: getProxyPool().getAgyUsedHostMap(),
     fivesim: getFiveSimStore().getPublic(),
     oauthClient: rt.getDefaultClientSummary(),
+    oauthLocalAvailability: oauthDetect.probeLocalOAuthAvailability(),
     extensions: verifyMod.listInstalledExtensions(s.directory, cfg.customQrExtensionDir || ""),
     defaultChrome: getCachedDefaultChromeStatus(false),
     installedBrowsers: browser.detectInstalledBrowsers({
@@ -1965,21 +2053,45 @@ async function prepareOffscreenProbeContext(accountId) {
 async function handleProbeProfileInfo(args) {
   const accountId = String(args?.accountId || "");
   if (!accountId) throw new Error("缺少账号标识。");
-  const ctx = await prepareOffscreenProbeContext(accountId);
-  const { account, profileDir, bridgeProxyUrl, probeChromePath, probeEdgePath, probeBravePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
+  const s = getStore();
+  const account = s.get(accountId);
+  const profileDir = accountProfileDir(account);
 
-  const res = await profileProbe.probeAccountProfile({
-    browser,
-    profileDir,
-    account,
-    bridgeProxyUrl,
-    chromePath: probeChromePath,
-    edgePath: probeEdgePath,
-    bravePath: probeBravePath,
-    shardxBinaryPath: probeShardxPath,
-    extraArgs: probeExtraArgs,
-    credentials,
-  });
+  // v0.14.0 极速通道：优先使用 Cookie→HTTP 纯协议并行探测（~1.5–2.5s，零开浏览器）；
+  // 若 Profile 未登录、Cookie 过期、被 v20 拦截或用户强制浏览器模式，自动无感回落浏览器 CDP。
+  let res = null;
+  if (!args?.forceBrowser && existsSync(profileDir) && !browser.isProfileRunning(profileDir)) {
+    try {
+      const httpProxyUrl = await resolveHttpProxyUrlForAccount(account);
+      const fastRes = await httpProto.probeAccountProfileHttp({
+        profileDir,
+        proxyUrl: httpProxyUrl,
+        email: account.email,
+      });
+      if (fastRes && fastRes.signedIn && !fastRes.fallbackToBrowser) {
+        res = fastRes;
+      }
+    } catch { /* non-fatal, fallback to browser */ }
+  }
+
+  if (!res) {
+    res = await probeBrowserSemaphore(async () => {
+      const ctx = await prepareOffscreenProbeContext(accountId);
+      const { bridgeProxyUrl, probeChromePath, probeEdgePath, probeBravePath, probeShardxPath, probeExtraArgs, credentials } = ctx;
+      return profileProbe.probeAccountProfile({
+        browser,
+        profileDir: ctx.profileDir,
+        account: ctx.account,
+        bridgeProxyUrl,
+        chromePath: probeChromePath,
+        edgePath: probeEdgePath,
+        bravePath: probeBravePath,
+        shardxBinaryPath: probeShardxPath,
+        extraArgs: probeExtraArgs,
+        credentials,
+      });
+    });
+  }
 
   if (res.signedIn) {
     const patch = { checkedOn: localDateIso() };
@@ -2906,6 +3018,19 @@ async function rtImport(args) {
   const autoCreate = Boolean(args?.autoCreate);
   const verifyIdentity = Boolean(args?.verifyIdentity);
   const candidates = rt.parseCandidates(text);
+  // 若默认 OAuth 客户端尚未配置，且导入文本/JSON 中携带了完整 client_id + client_secret，自动顺手吸取加密入库
+  if (oauthClientStore && !rt.getDefaultClientSummary().configured) {
+    const withClient = candidates.find((c) => c.clientId && c.clientSecret);
+    if (withClient) {
+      try {
+        const savedClient = oauthClientStore.save({
+          clientId: withClient.clientId,
+          clientSecret: withClient.clientSecret,
+        });
+        rt.setDefaultClientCredentials(savedClient);
+      } catch { /* non-fatal */ }
+    }
+  }
   const { byEmail, byCanonicalEmail, byId } = accountMaps();
   const vaultHandle = getVault();
   const s = getStore();
@@ -3601,8 +3726,10 @@ async function runAutoQuotaSweep({ manual = false } = {}) {
   let okCount = 0;
   let failCount = 0;
   let cursor = 0;
-  const concurrency = Math.min(2, targets.length);
-  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const concurrency = Math.min(6, targets.length);
+  const paceByExitIp = createPerKeyPacer(350);
+  const vaultHandle = getVault();
+  vaultHandle.beginBatch();
 
   const worker = async () => {
     while (true) {
@@ -3610,6 +3737,7 @@ async function runAutoQuotaSweep({ manual = false } = {}) {
       if (idx >= targets.length) break;
       if (!manual && !autoQuotaState.enabled) break;
       const acc = targets[idx];
+      await paceByExitIp(exitIpBucketKey(acc));
       try {
         await rtQuotaQuick({ accountId: acc.id });
         okCount += 1;
@@ -3618,13 +3746,13 @@ async function runAutoQuotaSweep({ manual = false } = {}) {
       }
       autoQuotaState.currentDone += 1;
       emitAutoQuotaStatus();
-      if (cursor < targets.length) await sleepMs(650);
     }
   };
 
   try {
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
   } finally {
+    vaultHandle.endBatch();
     autoQuotaState.running = false;
     autoQuotaState.lastRunAt = new Date().toISOString();
     autoQuotaState.lastOkCount = okCount;
@@ -4073,13 +4201,16 @@ async function rtBatchRun(args, sender) {
   if (batchActive) throw new Error("当前已有批量任务正在运行，请等待完成或先取消。");
   const mode = args?.mode === "refresh" ? "refresh" : (args?.mode === "quota" ? "quota" : "check");
   const livePing = args?.livePing !== false;
-  const delayMs = Math.max(400, Math.min(10000, Number(args?.delayMs ?? 1500)));
+  const concurrency = Math.max(1, Math.min(16, Number(args?.concurrency ?? 8)));
+  const delayMs = Math.max(0, Math.min(10000, Number(args?.delayMs ?? 300)));
   const requestedIds = Array.isArray(args?.accountIds) ? args.accountIds : null;
 
   const { byId } = accountMaps();
-  const vaultList = getVault().list();
+  const vaultHandle = getVault();
+  const vaultList = vaultHandle.list();
+  const vaultIdSet = new Set(vaultList.items.map((i) => i.accountId));
   const targetIds = (requestedIds || vaultList.items.map((i) => i.accountId))
-    .filter((id) => byId.has(id) && vaultList.items.some((i) => i.accountId === id));
+    .filter((id) => byId.has(id) && vaultIdSet.has(id));
 
   if (targetIds.length === 0) {
     throw new Error("没有找到已保存 RT 凭据的目标账号。");
@@ -4091,6 +4222,10 @@ async function rtBatchRun(args, sender) {
   const failed = [];
   const counts = { available: 0, needs_verification: 0, ineligible: 0, restricted: 0 };
   let cancelled = false;
+  let completed = 0;
+  let cursor = 0;
+  const startedAt = Date.now();
+  const paceByExitIp = createPerKeyPacer(delayMs);
 
   const emit = (payload) => {
     try {
@@ -4100,56 +4235,77 @@ async function rtBatchRun(args, sender) {
     } catch { /* ignore */ }
   };
 
+  vaultHandle.beginBatch();
   try {
-    for (let i = 0; i < targetIds.length; i++) {
-      if (batchCancelRequested) {
-        cancelled = true;
-        break;
-      }
-      const id = targetIds[i];
-      const email = byId.get(id)?.email || id;
-      emit({
-        phase: "running",
-        mode,
-        current: i + 1,
-        total: targetIds.length,
-        accountId: id,
-        email,
-        succeeded: succeeded.length,
-        failed: failed.length,
-      });
-
-      try {
-        if (mode === "refresh") {
-          await rtRefresh({ accountId: id });
-          succeeded.push({ accountId: id, email });
-        } else if (mode === "quota") {
-          await rtQuota({ accountId: id });
-          counts.available += 1;
-          succeeded.push({ accountId: id, email });
-        } else {
-          const res = await rtCheck({ accountId: id, livePing });
-          if (counts[res.checkStatus] != null) counts[res.checkStatus] += 1;
-          succeeded.push({
-            accountId: id,
-            email,
-            checkStatus: res.checkStatus,
-            pingStatus: res.pingStatus || "",
-            pingModel: res.pingModel || "",
-            pingLatencyMs: res.pingLatencyMs || 0,
-            tierLabel: res.tierLabel,
-            summaryError: res.summaryError,
-          });
+    const workerCount = Math.min(concurrency, targetIds.length);
+    const worker = async () => {
+      while (true) {
+        if (batchCancelRequested) {
+          cancelled = true;
+          break;
         }
-      } catch (error) {
-        failed.push({ accountId: id, email, error: String(error.message || error) });
-      }
+        const idx = cursor++;
+        if (idx >= targetIds.length) break;
+        const id = targetIds[idx];
+        const acc = byId.get(id);
+        const email = acc?.email || id;
 
-      if (i < targetIds.length - 1 && !batchCancelRequested) {
-        await new Promise((r) => setTimeout(r, delayMs));
-      }
-    }
+        // 按出口代理 IP 分桶节流：独立代理之间 0 延迟全速并发，同出口 IP 遵守间隔防风控
+        await paceByExitIp(exitIpBucketKey(acc));
+        if (batchCancelRequested) {
+          cancelled = true;
+          break;
+        }
 
+        try {
+          if (mode === "refresh") {
+            await rtRefresh({ accountId: id });
+            succeeded.push({ accountId: id, email });
+          } else if (mode === "quota") {
+            await rtQuota({ accountId: id });
+            counts.available += 1;
+            succeeded.push({ accountId: id, email });
+          } else {
+            const res = await rtCheck({ accountId: id, livePing });
+            if (counts[res.checkStatus] != null) counts[res.checkStatus] += 1;
+            succeeded.push({
+              accountId: id,
+              email,
+              checkStatus: res.checkStatus,
+              pingStatus: res.pingStatus || "",
+              pingModel: res.pingModel || "",
+              pingLatencyMs: res.pingLatencyMs || 0,
+              tierLabel: res.tierLabel,
+              summaryError: res.summaryError,
+            });
+          }
+        } catch (error) {
+          failed.push({ accountId: id, email, error: String(error.message || error) });
+        }
+
+        completed += 1;
+        const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+        const speedPerSec = Math.round((completed / elapsedSec) * 10) / 10;
+        const etaSec = speedPerSec > 0 ? Math.max(0, Math.round((targetIds.length - completed) / speedPerSec)) : 0;
+        emit({
+          phase: "running",
+          mode,
+          current: completed,
+          total: targetIds.length,
+          accountId: id,
+          email,
+          succeeded: succeeded.length,
+          failed: failed.length,
+          speedPerSec,
+          etaSec,
+          concurrency: workerCount,
+        });
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    const elapsedMs = Date.now() - startedAt;
     const summary = {
       phase: cancelled ? "cancelled" : "done",
       mode,
@@ -4158,10 +4314,14 @@ async function rtBatchRun(args, sender) {
       failed,
       counts,
       cancelled,
+      elapsedMs,
+      concurrency: workerCount,
     };
     emit(summary);
     return summary;
   } finally {
+    vaultHandle.endBatch();
+    floating?.pushState();
     batchActive = false;
     batchCancelRequested = false;
   }
@@ -4593,37 +4753,59 @@ function applyMotherProbePatch(accountId, res) {
 }
 
 async function probeSingleAccountPaymentAndFamily(accountId, { autoLogin = true, isCancelled = null, onLog = null } = {}) {
-  const ctx = await prepareOffscreenProbeContext(accountId);
-  if (!existsSync(ctx.profileDir) && autoLogin) {
-    const preLogin = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
-    if (!preLogin.ok) {
-      return { accountId, email: ctx.account.email, ok: false, signedIn: false, status: "need_login", reason: preLogin.error || "尚未登录且后台自动登录失败" };
-    }
-  }
-  const runProbe = () => familyCarpool.probeMotherStatus({
-    browser,
-    profileDir: ctx.profileDir,
-    account: ctx.account,
-    bridgeProxyUrl: ctx.bridgeProxyUrl,
-    chromePath: ctx.probeChromePath,
-    edgePath: ctx.probeEdgePath,
-    bravePath: ctx.probeBravePath,
-    shardxBinaryPath: ctx.probeShardxPath,
-    extraArgs: ctx.probeExtraArgs,
-    credentials: ctx.credentials,
-  });
+  const s = getStore();
+  const acc = s.get(accountId);
+  const profileDir = accountProfileDir(acc);
 
-  let res = await runProbe();
-  if (!res.signedIn && autoLogin) {
-    const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
-    if (login.ok) {
-      res = await runProbe();
+  // v0.14.0 极速通道：优先 Cookie→HTTP 纯协议并行探测支付资料 + Google One 支付国 + 家庭空位（~1.5–2.5s）
+  if (existsSync(profileDir) && !browser.isProfileRunning(profileDir)) {
+    try {
+      const httpProxyUrl = await resolveHttpProxyUrlForAccount(acc);
+      const fast = await httpProto.probeMotherStatusHttp({
+        profileDir,
+        proxyUrl: httpProxyUrl,
+        email: acc.email,
+      });
+      if (fast && fast.signedIn && !fast.fallbackToBrowser) {
+        applyMotherProbePatch(accountId, fast);
+        return { accountId, email: acc.email, ...fast };
+      }
+    } catch { /* fallback to browser */ }
+  }
+
+  return probeBrowserSemaphore(async () => {
+    const ctx = await prepareOffscreenProbeContext(accountId);
+    if (!existsSync(ctx.profileDir) && autoLogin) {
+      const preLogin = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+      if (!preLogin.ok) {
+        return { accountId, email: ctx.account.email, ok: false, signedIn: false, status: "need_login", reason: preLogin.error || "尚未登录且后台自动登录失败" };
+      }
     }
-  }
-  if (res.signedIn) {
-    applyMotherProbePatch(accountId, res);
-  }
-  return { accountId, email: ctx.account.email, ...res };
+    const runProbe = () => familyCarpool.probeMotherStatus({
+      browser,
+      profileDir: ctx.profileDir,
+      account: ctx.account,
+      bridgeProxyUrl: ctx.bridgeProxyUrl,
+      chromePath: ctx.probeChromePath,
+      edgePath: ctx.probeEdgePath,
+      bravePath: ctx.probeBravePath,
+      shardxBinaryPath: ctx.probeShardxPath,
+      extraArgs: ctx.probeExtraArgs,
+      credentials: ctx.credentials,
+    });
+
+    let res = await runProbe();
+    if (!res.signedIn && autoLogin) {
+      const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled, onLog });
+      if (login.ok) {
+        res = await runProbe();
+      }
+    }
+    if (res.signedIn) {
+      applyMotherProbePatch(accountId, res);
+    }
+    return { accountId, email: ctx.account.email, ...res };
+  });
 }
 
 async function handleCarpoolProbePayments(args) {
@@ -4639,7 +4821,8 @@ async function handleCarpoolProbePayments(args) {
   ids = [...new Set(ids)];
   if (ids.length === 0) return { ok: true, total: 0, done: 0, okCount: 0, failCount: 0, results: [] };
 
-  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  // 纯 HTTP 极速通道允许最高 10 并发，浏览器回落已由 probeBrowserSemaphore(2) 兜底限流
+  const concurrency = Math.max(1, Math.min(10, Number(args?.concurrency) || 8));
   const autoLogin = args?.autoLogin !== false;
   carpoolJobState = { running: true, cancelled: false, action: "probe_payments" };
   let done = 0;
@@ -5160,37 +5343,64 @@ function applyCreditsProbePatch(accountId, res) {
   }
 }
 
+async function probeSingleCreditsSmart(accountId, { includeFlow = true, includeColab = true, autoLogin = true, isCancelled = null } = {}) {
+  const s = getStore();
+  const acc = s.get(accountId);
+  const profileDir = accountProfileDir(acc);
+
+  // v0.14.0 极速通道：优先 Cookie→HTTP 并行直读 Flow nzlxg + Colab ccu-info（~1.5–2.5s，零浏览器）
+  if (existsSync(profileDir) && !browser.isProfileRunning(profileDir)) {
+    try {
+      const httpProxyUrl = await resolveHttpProxyUrlForAccount(acc);
+      const fast = await httpProto.probeFlowAndColabHttp({
+        profileDir,
+        proxyUrl: httpProxyUrl,
+        probeFlow: includeFlow,
+        probeColab: includeColab,
+      });
+      if (fast && fast.signedIn && !fast.fallbackToBrowser) {
+        return { accountId, email: acc.email, ...fast };
+      }
+    } catch { /* fallback to browser */ }
+  }
+
+  return probeBrowserSemaphore(async () => {
+    const ctx = await prepareOffscreenProbeContext(accountId);
+    if (!existsSync(ctx.profileDir) && autoLogin && !(typeof isCancelled === "function" && isCancelled())) {
+      await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled });
+    }
+    const runProbe = () => creditsProbe.probeFlowAndColab({
+      browser,
+      profileDir: ctx.profileDir,
+      account: ctx.account,
+      bridgeProxyUrl: ctx.bridgeProxyUrl,
+      chromePath: ctx.probeChromePath,
+      edgePath: ctx.probeEdgePath,
+      bravePath: ctx.probeBravePath,
+      shardxBinaryPath: ctx.probeShardxPath,
+      probeFlow: includeFlow,
+      probeColab: includeColab,
+    });
+    let res = await runProbe();
+    if (!res.signedIn && autoLogin && !(typeof isCancelled === "function" && isCancelled())) {
+      const login = await ensureOffscreenSignedIn(accountId, { autoLogin, isCancelled });
+      if (login.ok) res = await runProbe();
+    }
+    return { accountId, email: ctx.account.email, ...res };
+  });
+}
+
 async function handleCreditsProbeAccount(args) {
   const accountId = String(args?.accountId || "").trim();
   if (!accountId) throw new Error("缺少账号标识。");
   const includeFlow = args?.includeFlow !== false;
   const includeColab = args?.includeColab !== false;
   const autoLogin = args?.autoLogin !== false;
-  const ctx = await prepareOffscreenProbeContext(accountId);
-  if (!existsSync(ctx.profileDir) && autoLogin) {
-    await ensureOffscreenSignedIn(accountId, { autoLogin });
-  }
-  const runProbe = () => creditsProbe.probeFlowAndColab({
-    browser,
-    profileDir: ctx.profileDir,
-    account: ctx.account,
-    bridgeProxyUrl: ctx.bridgeProxyUrl,
-    chromePath: ctx.probeChromePath,
-    edgePath: ctx.probeEdgePath,
-    bravePath: ctx.probeBravePath,
-    shardxBinaryPath: ctx.probeShardxPath,
-    probeFlow: includeFlow,
-    probeColab: includeColab,
-  });
-  let res = await runProbe();
-  if (!res.signedIn && autoLogin) {
-    const login = await ensureOffscreenSignedIn(accountId, { autoLogin });
-    if (login.ok) res = await runProbe();
-  }
+  const res = await probeSingleCreditsSmart(accountId, { includeFlow, includeColab, autoLogin });
   applyCreditsProbePatch(accountId, res);
   notifyMainRefresh();
   floating?.pushState();
-  return { accountId, email: ctx.account.email, ...res };
+  return res;
 }
 
 async function handleCreditsProbeBatch(args) {
@@ -5201,13 +5411,14 @@ async function handleCreditsProbeBatch(args) {
   const includeFlow = args?.includeFlow !== false;
   const includeColab = args?.includeColab !== false;
   const autoLogin = args?.autoLogin !== false;
-  const concurrency = Math.max(1, Math.min(3, Number(args?.concurrency) || 2));
+  // 纯 HTTP 极速通道允许最高 12 并发，浏览器回落由 probeBrowserSemaphore(2) 兜底
+  const concurrency = Math.max(1, Math.min(12, Number(args?.concurrency) || 10));
 
   creditsJobState = { running: true, cancelled: false };
   let done = 0;
   let okCount = 0;
   let failCount = 0;
-  emitCreditsEvent({ type: "start", total: ids.length, done: 0, message: `开始批量测 ${ids.length} 个账号的 Flow / Colab 积分…` });
+  emitCreditsEvent({ type: "start", total: ids.length, done: 0, message: `⚡ 启动极速协议批量测 ${ids.length} 个账号的 Flow / Colab 积分（并发 ${concurrency}）…` });
 
   try {
     const results = await runWithConcurrency(ids, concurrency, async (accountId) => {
@@ -5215,33 +5426,12 @@ async function handleCreditsProbeBatch(args) {
       const acc = s.list().find((a) => a.id === accountId);
       const email = acc?.email || accountId;
       try {
-        const ctx = await prepareOffscreenProbeContext(accountId);
-        if (!existsSync(ctx.profileDir) && autoLogin && !creditsJobState.cancelled) {
-          await ensureOffscreenSignedIn(accountId, {
-            autoLogin,
-            isCancelled: () => creditsJobState.cancelled,
-          });
-        }
-        const runProbe = () => creditsProbe.probeFlowAndColab({
-          browser,
-          profileDir: ctx.profileDir,
-          account: ctx.account,
-          bridgeProxyUrl: ctx.bridgeProxyUrl,
-          chromePath: ctx.probeChromePath,
-          edgePath: ctx.probeEdgePath,
-          bravePath: ctx.probeBravePath,
-          shardxBinaryPath: ctx.probeShardxPath,
-          probeFlow: includeFlow,
-          probeColab: includeColab,
+        const res = await probeSingleCreditsSmart(accountId, {
+          includeFlow,
+          includeColab,
+          autoLogin,
+          isCancelled: () => creditsJobState.cancelled,
         });
-        let res = await runProbe();
-        if (!res.signedIn && autoLogin && !creditsJobState.cancelled) {
-          const login = await ensureOffscreenSignedIn(accountId, {
-            autoLogin,
-            isCancelled: () => creditsJobState.cancelled,
-          });
-          if (login.ok) res = await runProbe();
-        }
         applyCreditsProbePatch(accountId, res);
         done += 1;
         const ok = Boolean(res.flow?.ok || res.colab?.ok);
@@ -5250,6 +5440,7 @@ async function handleCreditsProbeBatch(args) {
         const parts = [];
         if (res.flow?.ok) parts.push(`Flow ${res.flow.remaining}${res.flow.total > 0 ? "/" + res.flow.total : ""}`);
         if (res.colab?.ok) parts.push(`Colab ${res.colab.ccu} CCU (${res.colab.tier || "Free"})`);
+        const fastTag = res.mode === "http" ? "⚡ " : "";
         emitCreditsEvent({
           type: "progress",
           total: ids.length,
@@ -5258,10 +5449,10 @@ async function handleCreditsProbeBatch(args) {
           failCount,
           email,
           ok,
-          message: ok ? `${email} → ${parts.join(" · ")}` : `${email} → ${res.signedIn ? "读取失败" : "未登录"}`,
+          message: ok ? `${fastTag}${email} → ${parts.join(" · ")}` : `${email} → ${res.signedIn ? "读取失败" : "未登录"}`,
         });
         notifyMainRefresh();
-        return { accountId, email, ...res };
+        return res;
       } catch (err) {
         done += 1;
         failCount += 1;
@@ -5533,6 +5724,62 @@ const handlers = {
       }
     };
     return rt.testOAuthClientCredentials({ clientId, clientSecret }, doFetch);
+  },
+  oauth_client_detect_local: async (args) => {
+    if (!oauthClientStore) throw new Error("OAuth 凭据库尚未就绪，请稍后重试。");
+    let customDir = String(args?.customDir || "").trim();
+    if (args?.pickDir && !customDir) {
+      const pick = await dialog.showOpenDialog(window || null, {
+        title: "选择 Antigravity 安装目录或 language_server.exe",
+        properties: ["openDirectory", "openFile"],
+      });
+      if (pick.canceled || !pick.filePaths?.length) return { canceled: true };
+      customDir = pick.filePaths[0];
+    }
+    const doFetch = async (url, options) => {
+      try {
+        return await net.fetch(url, options);
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        return fetch(url, options);
+      }
+    };
+    const detected = await oauthDetect.detectLocalOAuthClient({ fetchImpl: doFetch, customDir });
+    if (!detected.ok) {
+      return {
+        ok: false,
+        code: detected.code || "not_found",
+        elapsedMs: detected.elapsedMs || 0,
+        message: detected.message || "未检测到可用的本机 OAuth 客户端。",
+        availability: oauthDetect.probeLocalOAuthAvailability(),
+      };
+    }
+    let summary = rt.getDefaultClientSummary();
+    if (args?.autoSave !== false) {
+      const saved = oauthClientStore.save({
+        clientId: detected.clientId,
+        clientSecret: detected.clientSecret,
+      });
+      summary = rt.setDefaultClientCredentials(saved);
+    }
+    return {
+      ok: true,
+      source: detected.source,
+      sourceLabel: detected.sourceLabel,
+      elapsedMs: detected.elapsedMs,
+      message: detected.message,
+      summary,
+      availability: oauthDetect.probeLocalOAuthAvailability(),
+    };
+  },
+  oauth_client_export_share_token: async () => {
+    const cur = rt.resolveDefaultClientCredentials();
+    if (!cur.clientId || !cur.clientSecret) {
+      throw new Error("当前尚未配置完整的 OAuth Client ID 与 Secret，请先自动识别或填写保存后再复制口令。");
+    }
+    return {
+      token: oauthDetect.encodeOAuthShareToken(cur),
+    };
   },
   ext_list: async () => {
     const cfg = getSettingsStore().get();
@@ -6210,6 +6457,7 @@ if (!oneInstance) {
       try { autofill.close(); } catch { /* ignore */ }
     }
     proxyManager.closeAll();
+    try { httpProto.teardownDpapiWorker(); } catch { /* ignore */ }
     if (store) {
       try { store.close(); } catch { /* ignore */ }
     }
@@ -6265,6 +6513,38 @@ if (!oneInstance) {
         return bridge.localUrl;
       },
       transportForAccount,
+      tryFastHttpOAuth: async (account, profileDir, opts) => {
+        const clientLabel = opts?.clientLabel || "antigravity";
+        const known = rt.clientByLabel(clientLabel);
+        const clientId = String(opts?.clientId || known?.clientId || "").trim();
+        const clientSecret = String(opts?.clientSecret || known?.clientSecret || "").trim();
+        if (!clientId || !clientSecret) {
+          return { ok: false, fallbackToBrowser: false, reason: "missing_oauth_client" };
+        }
+        const httpProxyUrl = await resolveHttpProxyUrlForAccount(account);
+        const doFetch = await transportForAccount(account.id);
+        const res = await httpProto.extractOAuthTokenHttp({
+          profileDir,
+          proxyUrl: httpProxyUrl,
+          email: account.email,
+          clientId,
+          clientSecret,
+          scope: opts?.scope || oauthMod.OAUTH_SCOPES,
+          exchangeFetchImpl: doFetch,
+        });
+        if (!res.ok) return res;
+        return {
+          ok: true,
+          token: res.token,
+          ms: res.ms,
+          doFetch,
+          sessionObj: {
+            clientLabel,
+            clientId,
+            clientSecret,
+          },
+        };
+      },
       saveAuthorizedToken: async (account, sessionObj, token, doFetch) => {
         let identity = null;
         try { identity = await rt.fetchIdentity(token.accessToken, doFetch); } catch { /* non-fatal */ }

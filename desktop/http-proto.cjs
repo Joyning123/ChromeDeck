@@ -1,0 +1,1088 @@
+"use strict";
+
+/**
+ * ChromeDeck v0.14.0 — Cookie→HTTP 极速协议引擎（desktop/http-proto.cjs）
+ *
+ * 核心能力（零启动浏览器、零渲染进程、内存 <50MB，原生兼容每号独立 HTTP/SOCKS5 代理与系统代理）：
+ * 1. 直读 Chromium/ShardX Profile 的 v10 DPAPI 加密 Cookies（支持 Chromium 130+ 32 字节 SHA256(host_key) 前缀）；
+ *    内置常驻 Windows DPAPI 解密子进程 + AES 密钥缓存（批量解密 <2ms/号，闲置 30s 自动退出）；
+ *    若遇 v20 App-Bound Encryption 或无有效登录 Cookie，优雅返回 fallbackToBrowser: true 回落浏览器。
+ * 2. 7 合 1 纯 HTTP 并行探测：
+ *    - probeAccountProfileHttp：Terms 关联地区 + Age 年龄验证 + Payments 付款资料 + MyAccount 交叉核验 + One GI6Jdd 支付国家
+ *    - probeFlowAndColabHttp：Google Flow nzlxg 剩余积分 + Google Colab ccu-info 算力点
+ *    - probeMotherStatusHttp：Payments 付款资料 + One GI6Jdd 支付国家 + Family 家庭组角色/空位
+ * 3. 已登录账号纯 HTTP 极速提 RT（extractOAuthTokenHttp）：
+ *    - 经 RFC 8252 PKCE S256 直达第一方 nativeapp 页，提取 WIZ 上下文提交 qu7pO 授权确认，
+ *      约 2.5–3.5s 拿回 code 并换取 refresh_token；若触发登录/2FA/风控自动回落浏览器引擎。
+ */
+
+const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const os = require("node:os");
+const path = require("node:path");
+const tls = require("node:tls");
+const zlib = require("node:zlib");
+const { DatabaseSync } = require("node:sqlite");
+
+const proxyBridge = require("./proxy-bridge.cjs");
+const profileProbe = require("./profile-probe.cjs");
+const creditsProbe = require("./credits-probe.cjs");
+const familyCarpool = require("./family-carpool.cjs");
+const oauthMod = require("./oauth.cjs");
+
+const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+const DEFAULT_TIMEOUT_MS = 16000;
+const DPAPI_IDLE_MS = 30000;
+
+// ---------------------------------------------------------------- 常驻 Windows DPAPI 解密池 + AES 密钥缓存
+
+/** @type {Map<string, { mtimeMs: number, key: Buffer }>} */
+const aesKeyCache = new Map();
+
+let dpapiProc = null;
+let dpapiIdleTimer = null;
+let dpapiQueue = [];
+let dpapiStdoutBuf = "";
+
+function teardownDpapiWorker(err) {
+  if (dpapiIdleTimer) { clearTimeout(dpapiIdleTimer); dpapiIdleTimer = null; }
+  const proc = dpapiProc;
+  dpapiProc = null;
+  dpapiStdoutBuf = "";
+  if (proc) {
+    try { proc.kill(); } catch { /* ignore */ }
+  }
+  const pending = dpapiQueue;
+  dpapiQueue = [];
+  for (const item of pending) {
+    clearTimeout(item.timer);
+    item.reject(err || new Error("DPAPI 解密进程已关闭"));
+  }
+}
+
+function scheduleDpapiIdle() {
+  if (dpapiIdleTimer) clearTimeout(dpapiIdleTimer);
+  dpapiIdleTimer = setTimeout(() => {
+    if (dpapiQueue.length === 0) teardownDpapiWorker();
+  }, DPAPI_IDLE_MS);
+  if (dpapiIdleTimer.unref) dpapiIdleTimer.unref();
+}
+
+function ensureDpapiWorker() {
+  if (process.platform !== "win32") {
+    throw new Error("当前平台不支持 Windows DPAPI Cookie 解密");
+  }
+  if (dpapiProc && !dpapiProc.killed && dpapiProc.exitCode === null) {
+    scheduleDpapiIdle();
+    return dpapiProc;
+  }
+  const script = [
+    "Add-Type -AssemblyName System.Security",
+    "while ($null -ne ($line = [Console]::In.ReadLine())) {",
+    "  $t = $line.Trim()",
+    "  if (-not $t) { continue }",
+    "  try {",
+    "    $inB = [Convert]::FromBase64String($t)",
+    "    $outB = [System.Security.Cryptography.ProtectedData]::Unprotect($inB, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)",
+    "    [Console]::Out.WriteLine('OK:' + [Convert]::ToBase64String($outB))",
+    "  } catch {",
+    "    [Console]::Out.WriteLine('ERR:' + $_.Exception.Message.Replace(\"`r\",\" \").Replace(\"`n\",\" \"))",
+    "  }",
+    "  [Console]::Out.Flush()",
+    "}",
+  ].join("\n");
+
+  const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  dpapiProc = proc;
+  dpapiStdoutBuf = "";
+
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    dpapiStdoutBuf += chunk;
+    let nl;
+    while ((nl = dpapiStdoutBuf.indexOf("\n")) !== -1) {
+      const line = dpapiStdoutBuf.slice(0, nl).trim();
+      dpapiStdoutBuf = dpapiStdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      const item = dpapiQueue.shift();
+      if (!item) continue;
+      clearTimeout(item.timer);
+      if (line.startsWith("OK:")) {
+        item.resolve(Buffer.from(line.slice(3), "base64"));
+      } else {
+        item.reject(new Error(line.startsWith("ERR:") ? line.slice(4) : "DPAPI 解密失败"));
+      }
+      if (dpapiQueue.length === 0) scheduleDpapiIdle();
+    }
+  });
+  proc.on("error", (err) => teardownDpapiWorker(err));
+  proc.on("exit", () => {
+    if (dpapiProc === proc) teardownDpapiWorker(new Error("DPAPI 进程意外退出"));
+  });
+  scheduleDpapiIdle();
+  return proc;
+}
+
+function unprotectDpapiBuffer(cipherBuf) {
+  return new Promise((resolve, reject) => {
+    let proc;
+    try {
+      proc = ensureDpapiWorker();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const idx = dpapiQueue.indexOf(entry);
+      if (idx >= 0) dpapiQueue.splice(idx, 1);
+      reject(new Error("DPAPI 解密超时"));
+    }, 10000);
+    const entry = { resolve, reject, timer };
+    dpapiQueue.push(entry);
+    try {
+      proc.stdin.write(cipherBuf.toString("base64") + "\n");
+    } catch (err) {
+      const idx = dpapiQueue.indexOf(entry);
+      if (idx >= 0) dpapiQueue.splice(idx, 1);
+      clearTimeout(timer);
+      reject(err);
+    }
+  });
+}
+
+async function getProfileAesKey(profileDir) {
+  const lsPath = path.join(profileDir, "Local State");
+  if (!fs.existsSync(lsPath)) return null;
+  const st = fs.statSync(lsPath);
+  const cached = aesKeyCache.get(profileDir);
+  if (cached && cached.mtimeMs === st.mtimeMs) return cached.key;
+
+  const ls = JSON.parse(fs.readFileSync(lsPath, "utf8"));
+  const b64 = String(ls?.os_crypt?.encrypted_key || "").trim();
+  if (!b64) return null;
+  const raw = Buffer.from(b64, "base64");
+  if (raw.length <= 5 || raw.subarray(0, 5).toString("ascii") !== "DPAPI") return null;
+  const key = await unprotectDpapiBuffer(raw.subarray(5));
+  if (key.length !== 32) return null;
+  aesKeyCache.set(profileDir, { mtimeMs: st.mtimeMs, key });
+  return key;
+}
+
+function decryptChromiumCookieValue(encBuf, aesKey, hostKey) {
+  if (!encBuf || encBuf.length < 31) return { value: "", version: "" };
+  const pfx = encBuf.subarray(0, 3).toString("ascii");
+  if (pfx === "v20") return { value: "", version: "v20" };
+  if (pfx !== "v10" && pfx !== "v11") return { value: "", version: pfx };
+  const nonce = encBuf.subarray(3, 15);
+  const body = encBuf.subarray(15);
+  const tag = body.subarray(body.length - 16);
+  const ciphertext = body.subarray(0, body.length - 16);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", aesKey, nonce);
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  // Chromium >=130 在密文解出的明文前附加 32 字节 SHA256(host_key) 绑定校验头
+  if (plain.length >= 32) {
+    const hostHash = crypto.createHash("sha256").update(String(hostKey || "")).digest();
+    if (plain.subarray(0, 32).equals(hostHash)) {
+      return { value: plain.subarray(32).toString("utf8"), version: pfx };
+    }
+  }
+  return { value: plain.toString("utf8"), version: pfx };
+}
+
+/**
+ * 从 Chromium/ShardX Profile 目录下只读复制并解密 Google 相关 Cookies。
+ * 返回：{ usable, cookies, hasAuthCookies, v20Blocked, reason }
+ */
+async function loadGoogleCookiesFromProfile(profileDir) {
+  if (!profileDir || !fs.existsSync(profileDir)) {
+    return { usable: false, cookies: [], hasAuthCookies: false, v20Blocked: false, reason: "profile_missing" };
+  }
+  const cookieDbCandidates = [
+    path.join(profileDir, "Default", "Network", "Cookies"),
+    path.join(profileDir, "Default", "Cookies"),
+  ];
+  const cookieDb = cookieDbCandidates.find((p) => fs.existsSync(p));
+  if (!cookieDb) {
+    return { usable: false, cookies: [], hasAuthCookies: false, v20Blocked: false, reason: "cookies_db_missing" };
+  }
+
+  let aesKey = null;
+  try {
+    aesKey = await getProfileAesKey(profileDir);
+  } catch (err) {
+    return { usable: false, cookies: [], hasAuthCookies: false, v20Blocked: false, reason: "dpapi_failed: " + String(err?.message || err) };
+  }
+  if (!aesKey) {
+    return { usable: false, cookies: [], hasAuthCookies: false, v20Blocked: false, reason: "no_dpapi_key" };
+  }
+
+  const tmpBase = path.join(os.tmpdir(), `caw-ck-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`);
+  const tmpDb = tmpBase + ".db";
+  let rows = [];
+  try {
+    fs.copyFileSync(cookieDb, tmpDb);
+    // 顺手复制 WAL/SHM（若浏览器刚关闭尚未 checkpoint，可读取最新写入的 Cookie）
+    for (const suffix of ["-wal", "-shm"]) {
+      const srcSide = cookieDb + suffix;
+      if (fs.existsSync(srcSide)) {
+        try { fs.copyFileSync(srcSide, tmpDb + suffix); } catch { /* ignore */ }
+      }
+    }
+    const db = new DatabaseSync(tmpDb, { readOnly: true });
+    try {
+      rows = db.prepare("SELECT host_key, name, value, encrypted_value, path, is_secure FROM cookies WHERE host_key LIKE ?").all("%google.com%");
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return { usable: false, cookies: [], hasAuthCookies: false, v20Blocked: false, reason: "sqlite_locked_or_invalid: " + String(err?.message || err) };
+  } finally {
+    for (const f of [tmpDb, tmpDb + "-wal", tmpDb + "-shm"]) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch { /* ignore */ }
+    }
+  }
+
+  let v20Count = 0;
+  const cookies = [];
+  for (const r of rows) {
+    let val = String(r.value || "");
+    if (!val && r.encrypted_value && r.encrypted_value.length > 3) {
+      try {
+        const dec = decryptChromiumCookieValue(Buffer.from(r.encrypted_value), aesKey, r.host_key);
+        if (dec.version === "v20") v20Count += 1;
+        val = dec.value;
+      } catch { /* ignore single bad row */ }
+    }
+    if (val) {
+      cookies.push({
+        host: String(r.host_key || "").toLowerCase(),
+        name: String(r.name || ""),
+        value: val,
+        path: String(r.path || "/"),
+        secure: Boolean(r.is_secure),
+      });
+    }
+  }
+
+  const names = new Set(cookies.map((c) => c.name));
+  const hasAuthCookies = (names.has("SID") || names.has("__Secure-1PSID") || names.has("__Secure-3PSID"))
+    && (names.has("SAPISID") || names.has("__Secure-3PAPISID") || names.has("SSID"));
+  const v20Blocked = v20Count > 0 && !hasAuthCookies;
+  return {
+    usable: hasAuthCookies,
+    cookies,
+    hasAuthCookies,
+    v20Blocked,
+    reason: hasAuthCookies ? "ok" : (v20Blocked ? "v20_app_bound" : "not_logged_in"),
+  };
+}
+
+// ---------------------------------------------------------------- RFC6265 轻量 Cookie Jar + 代理感知裸 HTTPS 客户端
+
+function createCookieJar(initialCookies = []) {
+  const list = initialCookies.map((c) => ({
+    host: String(c.host || "").toLowerCase(),
+    name: String(c.name || ""),
+    value: String(c.value || ""),
+  }));
+
+  function headerFor(hostname) {
+    const h = String(hostname || "").toLowerCase();
+    const map = new Map();
+    for (const c of list) {
+      const match = c.host.startsWith(".")
+        ? (h === c.host.slice(1) || h.endsWith(c.host))
+        : (h === c.host);
+      if (match) map.set(c.name, c.value);
+    }
+    return [...map.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+  }
+
+  function absorbSetCookies(setCookieHeaders, reqHost) {
+    const arr = Array.isArray(setCookieHeaders) ? setCookieHeaders : (setCookieHeaders ? [setCookieHeaders] : []);
+    for (const sc of arr) {
+      const parts = String(sc || "").split(";").map((s) => s.trim());
+      if (!parts[0]) continue;
+      const eq = parts[0].indexOf("=");
+      if (eq <= 0) continue;
+      const name = parts[0].slice(0, eq).trim();
+      const value = parts[0].slice(eq + 1).trim();
+      let domain = String(reqHost || "").toLowerCase();
+      let expired = false;
+      for (const attr of parts.slice(1)) {
+        if (/^domain=/i.test(attr)) {
+          const d = attr.slice(7).trim().toLowerCase();
+          if (d) domain = d.startsWith(".") ? d : "." + d;
+        } else if (/^max-age=0\b/i.test(attr)) {
+          expired = true;
+        }
+      }
+      const idx = list.findIndex((c) => c.host === domain && c.name === name);
+      if (expired) {
+        if (idx >= 0) list.splice(idx, 1);
+      } else if (idx >= 0) {
+        list[idx].value = value;
+      } else {
+        list.push({ host: domain, name, value });
+      }
+    }
+  }
+
+  function getSapisid() {
+    const c = list.find((x) => x.name === "SAPISID" || x.name === "__Secure-3PAPISID");
+    return c ? c.value : "";
+  }
+
+  function sapisidHash(origin) {
+    const sap = getSapisid();
+    if (!sap) return "";
+    const ts = Math.floor(Date.now() / 1000);
+    const hash = crypto.createHash("sha1").update(`${ts} ${sap} ${origin}`).digest("hex");
+    return `SAPISIDHASH ${ts}_${hash}`;
+  }
+
+  return { list, headerFor, absorbSetCookies, getSapisid, sapisidHash };
+}
+
+/**
+ * 解析 Electron session.resolveProxy 返回字符串（如 "PROXY 127.0.0.1:7897; DIRECT" 或 "SOCKS5 127.0.0.1:10808"）为代理 URL。
+ */
+function parseElectronProxyResolution(raw) {
+  const text = String(raw || "").trim();
+  if (!text || /^DIRECT$/i.test(text)) return "";
+  for (const token of text.split(";")) {
+    const part = token.trim();
+    if (!part || /^DIRECT$/i.test(part)) continue;
+    const m = part.match(/^(PROXY|HTTPS|HTTP|SOCKS5|SOCKS4|SOCKS)\s+([^\s;]+)$/i);
+    if (!m) continue;
+    const scheme = m[1].toUpperCase();
+    const hostPort = m[2].trim();
+    if (scheme === "SOCKS5" || scheme === "SOCKS") return `socks5://${hostPort}`;
+    if (scheme === "HTTPS") return `https://${hostPort}`;
+    return `http://${hostPort}`;
+  }
+  return "";
+}
+
+/**
+ * 单次底层 HTTP/HTTPS 请求（直连或走 proxyBridge.openTunnel 代理隧道），完整保留 Cookie / Set-Cookie / 3xx Location。
+ */
+async function rawHttpRequest({
+  url,
+  method = "GET",
+  headers = {},
+  body = null,
+  proxyUrl = "",
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  const u = new URL(url);
+  const isHttps = u.protocol === "https:";
+  const targetPort = Number(u.port) || (isHttps ? 443 : 80);
+  const reqHeaders = {
+    "user-agent": DEFAULT_UA,
+    "accept-encoding": "gzip, deflate, br",
+    "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+    connection: "close",
+    ...headers,
+  };
+  const bodyBuf = body == null ? null : (Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8"));
+  if (bodyBuf && reqHeaders["content-length"] == null) {
+    reqHeaders["content-length"] = String(bodyBuf.length);
+  }
+
+  let tunnelSocket = null;
+  if (proxyUrl) {
+    const opened = await proxyBridge.openTunnel(proxyUrl, u.hostname, targetPort);
+    tunnelSocket = opened.socket;
+    if (isHttps) {
+      const tlsSock = tls.connect({
+        socket: tunnelSocket,
+        servername: u.hostname,
+        ALPNProtocols: ["http/1.1"],
+      });
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => { tlsSock.destroy(); reject(new Error("代理 TLS 握手超时")); }, timeoutMs);
+        tlsSock.once("secureConnect", () => { clearTimeout(t); resolve(); });
+        tlsSock.once("error", (e) => { clearTimeout(t); reject(e); });
+      });
+      tunnelSocket = tlsSock;
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    const mod = isHttps ? https : http;
+    const reqOpts = {
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: targetPort,
+      path: u.pathname + u.search,
+      method,
+      headers: reqHeaders,
+      agent: false,
+      timeout: timeoutMs,
+    };
+    if (tunnelSocket) {
+      reqOpts.createConnection = () => tunnelSocket;
+    }
+
+    const req = mod.request(reqOpts, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        let buf = Buffer.concat(chunks);
+        const enc = String(res.headers["content-encoding"] || "").toLowerCase();
+        try {
+          if (enc.includes("br")) buf = zlib.brotliDecompressSync(buf);
+          else if (enc.includes("gzip")) buf = zlib.gunzipSync(buf);
+          else if (enc.includes("deflate")) buf = zlib.inflateSync(buf);
+        } catch { /* fallback raw */ }
+        resolve({
+          status: res.statusCode || 0,
+          headers: res.headers,
+          text: buf.toString("utf8"),
+          url,
+        });
+      });
+      res.on("error", reject);
+    });
+    req.on("timeout", () => {
+      req.destroy(new Error(`HTTP 请求超时 (${timeoutMs}ms)`));
+    });
+    req.on("error", (err) => {
+      if (tunnelSocket && !tunnelSocket.destroyed) {
+        try { tunnelSocket.destroy(); } catch { /* ignore */ }
+      }
+      reject(err);
+    });
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+/**
+ * 带 Cookie Jar 的自动跳转请求器（跨子域自动切换 Cookie 并吸收每跳 Set-Cookie）。
+ */
+async function jarRequest(jar, url, {
+  method = "GET",
+  headers = {},
+  body = null,
+  proxyUrl = "",
+  maxHops = 8,
+  stopAtLocalhost = false,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  let cur = url;
+  const started = Date.now();
+  const hops = [];
+  for (let i = 0; i < maxHops; i++) {
+    const u = new URL(cur);
+    const cookieStr = jar.headerFor(u.hostname);
+    const reqHdrs = i === 0 ? { ...headers } : {};
+    if (cookieStr) reqHdrs.cookie = cookieStr;
+    const res = await rawHttpRequest({
+      url: cur,
+      method: i === 0 ? method : "GET",
+      headers: reqHdrs,
+      body: i === 0 ? body : null,
+      proxyUrl,
+      timeoutMs,
+    });
+    jar.absorbSetCookies(res.headers["set-cookie"], u.hostname);
+    const loc = String(res.headers.location || "").trim();
+    hops.push({ status: res.status, host: u.hostname, path: u.pathname });
+    if (res.status >= 300 && res.status < 400 && loc) {
+      const next = new URL(loc, cur).href;
+      if (stopAtLocalhost && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(next)) {
+        return { status: res.status, url: next, text: "", headers: res.headers, hops, ms: Date.now() - started, localhostHit: true };
+      }
+      cur = next;
+      continue;
+    }
+    return { status: res.status, url: cur, text: res.text, headers: res.headers, hops, ms: Date.now() - started, localhostHit: false };
+  }
+  return { status: 0, url: cur, text: "", headers: {}, hops, ms: Date.now() - started, localhostHit: false };
+}
+
+function stripHtml(html) {
+  return String(html || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, "\n")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'");
+}
+
+function decodeHtmlEntities(s) {
+  return String(s || "")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+function extractWizTokens(html) {
+  const s = String(html || "");
+  return {
+    snlm: s.match(/"SNlM0e":"([^"]+)"/)?.[1] || "",
+    fsid: s.match(/"FdrFJe":"([^"]+)"/)?.[1] || "",
+    bl: s.match(/"cfb2h":"([^"]+)"/)?.[1] || "",
+  };
+}
+
+function extractHrefs(html) {
+  const out = [];
+  const re = /href="([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(String(html || ""))) !== null) {
+    out.push(m[1]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- 纯 HTTP 探测①：关联地区 / 年龄 / 付款资料 / One 支付国家
+
+async function fetchOneGi6jddHttp(jar, proxyUrl) {
+  const r = await jarRequest(jar, "https://one.google.com/settings?hl=en", { proxyUrl });
+  if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(r.url)) {
+    return { signedIn: false, ok: false, paymentCountry: "", countryCode: "", storagePlan: "" };
+  }
+  const { snlm, fsid, bl } = extractWizTokens(r.text);
+  if (!snlm) {
+    return { signedIn: true, ok: false, paymentCountry: "", countryCode: "", storagePlan: "" };
+  }
+  const body = new URLSearchParams({
+    "f.req": JSON.stringify([[["GI6Jdd", "[]", null, "generic"]]]),
+    at: snlm,
+  });
+  const rpcUrl = `https://one.google.com/_/SubscriptionsManagementUi/data/batchexecute?rpcids=GI6Jdd${fsid ? `&f.sid=${encodeURIComponent(fsid)}` : ""}${bl ? `&bl=${encodeURIComponent(bl)}` : ""}&hl=en&rt=c`;
+  const auth = jar.sapisidHash("https://one.google.com");
+  const rr = await jarRequest(jar, rpcUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      origin: "https://one.google.com",
+      referer: "https://one.google.com/settings?hl=en",
+      ...(auth ? { authorization: auth } : {}),
+    },
+    body: body.toString(),
+    proxyUrl,
+    maxHops: 2,
+  });
+  const parsed = familyCarpool.parseOneSettingsGi6jdd(rr.text);
+  return { signedIn: true, ...parsed };
+}
+
+/**
+ * 纯 HTTP 极速探测单号：关联地区 + 条款生效日 + 年龄状态 + 付款资料状态 + 准确支付国家（~1.5–2.5s，零浏览器）。
+ */
+async function probeAccountProfileHttp({ profileDir, proxyUrl = "", email = "" }) {
+  const started = Date.now();
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, signedIn: false, fallbackToBrowser: true, reason: ck.reason, mode: "http" };
+  }
+  const jar = createCookieJar(ck.cookies);
+
+  const [rTerms, rAge, rPay, rOne] = await Promise.all([
+    jarRequest(jar, "https://policies.google.com/terms?hl=zh-CN", { proxyUrl }).catch(() => null),
+    jarRequest(jar, "https://myaccount.google.com/age-verification?hl=zh-CN", { proxyUrl }).catch(() => null),
+    jarRequest(jar, "https://payments.google.com/gp/w/u/0/home/settings?hl=zh-CN", { proxyUrl }).catch(() => null),
+    fetchOneGi6jddHttp(jar, proxyUrl).catch(() => null),
+  ]);
+
+  const ageSignedIn = Boolean(rAge && rAge.status === 200 && !/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(rAge.url));
+  const paySignedIn = Boolean(rPay && rPay.status === 200 && !/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(rPay.url));
+  const oneSignedIn = Boolean(rOne && rOne.signedIn);
+  const signedIn = ageSignedIn || paySignedIn || oneSignedIn;
+
+  if (!signedIn) {
+    return {
+      ok: false,
+      signedIn: false,
+      fallbackToBrowser: true,
+      reason: "cookies_expired",
+      mode: "http",
+      ms: Date.now() - started,
+    };
+  }
+
+  // 1) Terms 关联国家
+  let country = "";
+  let effectiveDate = "";
+  if (rTerms && rTerms.status === 200) {
+    const parsedTerms = profileProbe.parseTermsPage(stripHtml(rTerms.text), false);
+    country = parsedTerms.country || "";
+    effectiveDate = parsedTerms.effectiveDate || "";
+  }
+
+  // 2) 年龄验证状态
+  let ageStatus = "unknown";
+  let ageMethods = [];
+  if (rAge && ageSignedIn) {
+    const parsedAge = profileProbe.parseAgeVerificationPage(rAge.url, stripHtml(rAge.text));
+    ageStatus = parsedAge.ageStatus || "unknown";
+    ageMethods = parsedAge.methods || [];
+  }
+
+  // 3) 付款资料状态（若命中 reauthprompt，立即免重验交叉拉 myaccount/payments-and-subscriptions 实锤）
+  let paymentProfileStatus = "unknown";
+  let paymentProbeReason = "";
+  if (rPay && paySignedIn) {
+    const payText = stripHtml(rPay.text);
+    if (profileProbe.isPaymentReauthPrompt(rPay.url, payText)) {
+      paymentProbeReason = "reauth_prompt";
+      try {
+        const rMa = await jarRequest(jar, "https://myaccount.google.com/payments-and-subscriptions?hl=zh-CN", { proxyUrl });
+        const maParsed = profileProbe.parseMyAccountPaymentsPage(rMa.url, stripHtml(rMa.text), extractHrefs(rMa.text));
+        if (maParsed.paymentProfileStatus && maParsed.paymentProfileStatus !== "unknown") {
+          paymentProfileStatus = maParsed.paymentProfileStatus;
+          paymentProbeReason = "reauth_cross_verified";
+        } else {
+          // 命中 payments reauthprompt 本身也意味着 Google 存在敏感付款资料需重验
+          paymentProfileStatus = "has_profile";
+          paymentProbeReason = "reauth_implied_profile";
+        }
+      } catch {
+        paymentProfileStatus = "has_profile";
+        paymentProbeReason = "reauth_implied_profile";
+      }
+    } else {
+      const parsedPay = profileProbe.parsePaymentProfilePage(rPay.url, payText);
+      paymentProfileStatus = parsedPay.paymentProfileStatus || "unknown";
+    }
+  }
+
+  // 4) Google One GI6Jdd 准确支付国家（独立于关联地区）
+  let paymentCountry = "";
+  if (rOne && rOne.ok && rOne.paymentCountry && paymentProfileStatus !== "no_profile") {
+    paymentCountry = familyCarpool.normalizePaymentCountry(rOne.paymentCountry);
+  }
+
+  return {
+    ok: true,
+    signedIn: true,
+    fallbackToBrowser: false,
+    mode: "http",
+    email,
+    country,
+    effectiveDate,
+    ageStatus,
+    ageMethods,
+    paymentProfileStatus,
+    paymentProbeReason,
+    paymentCountry,
+    storagePlan: rOne?.storagePlan || "",
+    ms: Date.now() - started,
+  };
+}
+
+// ---------------------------------------------------------------- 纯 HTTP 探测②：Flow 积分 + Colab CCU
+
+/**
+ * 纯 HTTP 极速探测 Google Flow 剩余积分与 Google Colab 算力点（~1.5–2.5s，零浏览器）。
+ */
+async function probeFlowAndColabHttp({
+  profileDir,
+  proxyUrl = "",
+  probeFlow = true,
+  probeColab = true,
+}) {
+  const started = Date.now();
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, signedIn: false, fallbackToBrowser: true, reason: ck.reason, mode: "http" };
+  }
+  const jar = createCookieJar(ck.cookies);
+
+  const tasks = [];
+  // Colab CCU
+  tasks.push(probeColab ? (async () => {
+    const r = await jarRequest(jar, "https://colab.research.google.com/tun/m/ccu-info?authuser=0", {
+      headers: {
+        referer: "https://colab.research.google.com/notebook",
+        origin: "https://colab.research.google.com",
+      },
+      proxyUrl,
+    });
+    if (r.status !== 200 || /accounts\.google\.com/i.test(r.url)) {
+      return { signedIn: false, parsed: { ok: false, ccu: null, tier: "", eligibleGpus: [], activeRuntimes: 0 } };
+    }
+    return { signedIn: true, parsed: creditsProbe.parseColabCcuResponse(r.text) };
+  })().catch(() => ({ signedIn: false, parsed: { ok: false } })) : Promise.resolve(null));
+
+  // Flow nzlxg
+  tasks.push(probeFlow ? (async () => {
+    const r = await jarRequest(jar, "https://flow.google.com/?hl=en", { proxyUrl });
+    if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(r.url)) {
+      return { signedIn: false, parsed: { ok: false, remaining: null, total: null, resetAt: "", tier: "" } };
+    }
+    const { snlm, fsid, bl } = extractWizTokens(r.text);
+    if (!snlm) {
+      return { signedIn: true, parsed: creditsProbe.parseFlowDomFallback(stripHtml(r.text)) };
+    }
+    const body = new URLSearchParams({
+      "f.req": JSON.stringify([[["nzlxg", "[]", null, "generic"]]]),
+      at: snlm,
+    });
+    const rpcUrl = `https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=nzlxg${fsid ? `&f.sid=${encodeURIComponent(fsid)}` : ""}${bl ? `&bl=${encodeURIComponent(bl)}` : ""}&hl=en&rt=c`;
+    const auth = jar.sapisidHash("https://flow.google.com");
+    const rr = await jarRequest(jar, rpcUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+        origin: "https://flow.google.com",
+        referer: "https://flow.google.com/?hl=en",
+        ...(auth ? { authorization: auth } : {}),
+      },
+      body: body.toString(),
+      proxyUrl,
+      maxHops: 2,
+    });
+    return { signedIn: true, parsed: creditsProbe.parseFlowNzlxgResponse(rr.text) };
+  })().catch(() => ({ signedIn: false, parsed: { ok: false } })) : Promise.resolve(null));
+
+  const [colabRes, flowRes] = await Promise.all(tasks);
+  const signedIn = Boolean((colabRes && colabRes.signedIn) || (flowRes && flowRes.signedIn));
+  if (!signedIn) {
+    return { ok: false, signedIn: false, fallbackToBrowser: true, reason: "cookies_expired", mode: "http", ms: Date.now() - started };
+  }
+
+  const colabOk = !probeColab || Boolean(colabRes?.parsed?.ok);
+  const flowOk = !probeFlow || Boolean(flowRes?.parsed?.ok);
+  const out = {
+    ok: colabOk || flowOk,
+    signedIn: true,
+    fallbackToBrowser: (!colabOk && !flowOk),
+    mode: "http",
+    ms: Date.now() - started,
+  };
+  if (probeFlow && flowRes?.parsed) {
+    out.flow = {
+      ok: Boolean(flowRes.parsed.ok),
+      remaining: flowRes.parsed.remaining ?? null,
+      total: flowRes.parsed.total ?? null,
+      resetAt: flowRes.parsed.resetAt || "",
+      tier: flowRes.parsed.tier || "",
+      source: "http_nzlxg",
+    };
+  }
+  if (probeColab && colabRes?.parsed) {
+    out.colab = {
+      ok: Boolean(colabRes.parsed.ok),
+      ccu: colabRes.parsed.ccu ?? null,
+      consumptionRateHourly: colabRes.parsed.consumptionRateHourly ?? 0,
+      activeRuntimes: colabRes.parsed.activeRuntimes ?? 0,
+      eligibleGpus: colabRes.parsed.eligibleGpus || [],
+      ineligibleGpus: colabRes.parsed.ineligibleGpus || [],
+      tier: colabRes.parsed.tier || "",
+      source: "http_ccu_info",
+    };
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- 纯 HTTP 探测③：家庭组拼车母号/子号状态（支付资料 + 支付国 + 家庭空位）
+
+function parseFamilyDetailsHtml(url, html, selfEmail = "") {
+  if (/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(String(url || ""))) {
+    return { signedIn: false, role: "unknown", remainingSlots: -1, memberCount: 0, memberEmails: [] };
+  }
+  const rawHtml = String(html || "");
+  const text = stripHtml(rawHtml).replace(/\s+/g, " ");
+  const hasGetStarted = /get started|create a family group|开始使用|创建家庭群组/i.test(text);
+  const memberLinks = [...new Set([...rawHtml.matchAll(/family\/member\/g\/(\d+)/gi)].map((m) => m[1]))];
+  const hasSendInv = /send invitations?|invite family members?|发送邀请|邀请家庭成员/i.test(text);
+  const slotsM = text.match(/(\d+)\s+invitations?\s+left/i) || text.match(/还可邀请\s*(\d+)\s*(?:位|人|名)/);
+  let remainingSlots = slotsM ? Number(slotsM[1]) : -1;
+
+  // 提取页面里的成员邮箱（排除 google.com 系统邮箱）
+  const emails = [...new Set((rawHtml.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [])
+    .map((e) => e.toLowerCase())
+    .filter((e) => !/@(?:google|gstatic|googleapis|googleusercontent|example)\./i.test(e)))];
+  const selfLower = String(selfEmail || "").toLowerCase();
+
+  let role = "none";
+  if (hasGetStarted && memberLinks.length === 0 && !hasSendInv) {
+    role = "none";
+    remainingSlots = 5;
+  } else if (hasSendInv || remainingSlots >= 0 || /family manager|家庭群组管理员/i.test(text)) {
+    const isSelfManager = /you['’]re the family manager|您是家庭群组管理员|send invitations?|发送邀请/i.test(text) || remainingSlots >= 0;
+    role = isSelfManager ? "manager" : "member";
+    if (role === "manager" && remainingSlots < 0 && memberLinks.length > 0) {
+      remainingSlots = Math.max(0, 6 - memberLinks.length);
+    }
+  } else if (memberLinks.length > 0 || /leave family group|退出家庭群组/i.test(text)) {
+    role = "member";
+  }
+
+  return {
+    signedIn: true,
+    role,
+    hasFamily: role === "manager" || role === "member",
+    remainingSlots,
+    memberCount: memberLinks.length || emails.length,
+    memberEmails: emails.filter((e) => e !== selfLower),
+  };
+}
+
+/**
+ * 纯 HTTP 极速探测家庭组拼车工作台所需状态：支付资料 + Google One 准确支付国家 + 家庭组角色与空位（~1.5–2.5s）。
+ */
+async function probeMotherStatusHttp({ profileDir, proxyUrl = "", email = "" }) {
+  const started = Date.now();
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, signedIn: false, fallbackToBrowser: true, reason: ck.reason, mode: "http" };
+  }
+  const jar = createCookieJar(ck.cookies);
+
+  const [rPay, rOne, rFam] = await Promise.all([
+    jarRequest(jar, "https://payments.google.com/gp/w/u/0/home/settings?hl=zh-CN", { proxyUrl }).catch(() => null),
+    fetchOneGi6jddHttp(jar, proxyUrl).catch(() => null),
+    jarRequest(jar, "https://myaccount.google.com/family/details?hl=en", { proxyUrl }).catch(() => null),
+  ]);
+
+  const paySignedIn = Boolean(rPay && rPay.status === 200 && !/accounts\.google\.com\/(?:v3\/)?signin|ServiceLogin/i.test(rPay.url));
+  const famInfo = rFam ? parseFamilyDetailsHtml(rFam.url, rFam.text, email) : { signedIn: false };
+  const signedIn = paySignedIn || Boolean(rOne?.signedIn) || Boolean(famInfo.signedIn);
+  if (!signedIn) {
+    return { ok: false, signedIn: false, fallbackToBrowser: true, reason: "cookies_expired", mode: "http", ms: Date.now() - started };
+  }
+
+  let paymentProfileStatus = "unknown";
+  if (rPay && paySignedIn) {
+    const payText = stripHtml(rPay.text);
+    if (profileProbe.isPaymentReauthPrompt(rPay.url, payText)) {
+      paymentProfileStatus = "has_profile";
+    } else {
+      paymentProfileStatus = profileProbe.parsePaymentProfilePage(rPay.url, payText).paymentProfileStatus || "unknown";
+    }
+  }
+
+  let paymentCountry = "";
+  if (rOne && rOne.ok && rOne.paymentCountry && paymentProfileStatus !== "no_profile") {
+    paymentCountry = familyCarpool.normalizePaymentCountry(rOne.paymentCountry);
+  }
+  if (paymentProfileStatus === "unknown" && paymentCountry) {
+    paymentProfileStatus = "has_profile";
+  }
+
+  return {
+    ok: true,
+    signedIn: true,
+    fallbackToBrowser: false,
+    mode: "http",
+    paymentProfileStatus,
+    paymentCountry,
+    storagePlan: rOne?.storagePlan || "",
+    familyRole: famInfo.role || "unknown",
+    hasFamily: Boolean(famInfo.hasFamily),
+    remainingSlots: Number.isInteger(famInfo.remainingSlots) ? famInfo.remainingSlots : -1,
+    memberCount: famInfo.memberCount || 0,
+    memberEmails: famInfo.memberEmails || [],
+    ms: Date.now() - started,
+  };
+}
+
+// ---------------------------------------------------------------- 纯 HTTP 极速提 RT（已登录账号零浏览器直出）
+
+/**
+ * 纯 HTTP 解析 OAuthUi qu7pO batchexecute 响应中的 localhost 回调链接。
+ */
+function extractOAuthCallbackFromBatchResponse(rawText, expectedPort = 51121) {
+  const portRe = new RegExp(`http://(?:localhost|127\\.0\\.0\\.1):${expectedPort}/oauth-callback[^"'\\s]+`, "i");
+  for (const line of String(rawText || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("[")) continue;
+    try {
+      const outer = JSON.parse(trimmed);
+      if (!Array.isArray(outer)) continue;
+      for (const item of outer) {
+        if (Array.isArray(item) && item[0] === "wrb.fr" && typeof item[2] === "string") {
+          const m = item[2].match(portRe);
+          if (m) {
+            let decoded = m[0];
+            try { decoded = JSON.parse(`"${m[0]}"`); } catch { /* ignore */ }
+            return decoded.replace(/\\u0026/gi, "&").replace(/\\u003d/gi, "=").replace(/\\\//g, "/");
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return "";
+}
+
+/**
+ * 已登录账号纯 HTTP 极速提 RT（零启动浏览器，耗时 ~2.5–3.5s）：
+ * 1. 读取 Profile 解密 Cookies；
+ * 2. 携带 PKCE S256 请求 accounts.google.com/o/oauth2/v2/auth；
+ * 3. 若 Google 直接 302 回调 localhost 则立即拿 code；
+ * 4. 若落入第一方原生确认页（/signin/oauth/v3/firstparty/nativeapp），解析 WIZ SNlM0e 与 data-p 提交 qu7pO 确认；
+ * 5. 用 code + code_verifier 调用标准 oauth2.googleapis.com/token 换取 refresh_token。
+ * 任何登录失效 / 2FA / 风控 / 未知授权页均优雅返回 { ok: false, fallbackToBrowser: true }。
+ */
+async function extractOAuthTokenHttp({
+  profileDir,
+  proxyUrl = "",
+  email = "",
+  clientId,
+  clientSecret,
+  scope = oauthMod.OAUTH_SCOPES,
+  exchangeFetchImpl = null,
+}) {
+  const started = Date.now();
+  const cid = String(clientId || "").trim();
+  const csec = String(clientSecret || "").trim();
+  if (!cid || !csec) {
+    return { ok: false, fallbackToBrowser: false, reason: "missing_oauth_client", ms: 0 };
+  }
+
+  const ck = await loadGoogleCookiesFromProfile(profileDir);
+  if (!ck.usable) {
+    return { ok: false, fallbackToBrowser: true, reason: ck.reason, ms: Date.now() - started };
+  }
+
+  const jar = createCookieJar(ck.cookies);
+  const pkce = oauthMod.createPkcePair();
+  const state = crypto.randomBytes(16).toString("hex");
+  const port = oauthMod.PREFERRED_CALLBACK_PORT || 51121;
+  const redirectUri = `http://localhost:${port}${oauthMod.CALLBACK_PATH || "/oauth-callback"}`;
+  const authUrl = oauthMod.buildAuthUrl({
+    clientId: cid,
+    redirectUri,
+    state,
+    codeChallenge: pkce.challenge,
+    loginHint: email,
+    scope,
+  });
+
+  const navRes = await jarRequest(jar, authUrl, {
+    proxyUrl,
+    maxHops: 10,
+    stopAtLocalhost: true,
+    timeoutMs: 18000,
+  });
+
+  let callbackUrl = "";
+  if (navRes.localhostHit) {
+    callbackUrl = navRes.url;
+  } else if (/accounts\.google\.com\/signin\/oauth\/v3\/firstparty\/nativeapp/i.test(navRes.url)) {
+    const { snlm, fsid, bl } = extractWizTokens(navRes.text);
+    const dpMatch = navRes.text.match(/jsrenderer="WrMhxd"[^>]*data-p="%\.@\.([^"]+)"/)
+      || navRes.text.match(/data-p="%\.@\.(\[null,&quot;[^"]+\])"[^>]*jscontroller="wafvFe"/);
+    if (!snlm || !dpMatch) {
+      return { ok: false, fallbackToBrowser: true, reason: "nativeapp_parse_miss", ms: Date.now() - started };
+    }
+    let lx = null;
+    try {
+      const rawDp = decodeHtmlEntities(dpMatch[1]);
+      const parsed = JSON.parse(rawDp.startsWith("[") && rawDp.endsWith("]]") ? "[" + rawDp : rawDp);
+      lx = Array.isArray(parsed) ? parsed[0] : null;
+    } catch {
+      return { ok: false, fallbackToBrowser: true, reason: "nativeapp_datap_invalid", ms: Date.now() - started };
+    }
+    if (!lx) {
+      return { ok: false, fallbackToBrowser: true, reason: "nativeapp_lx_empty", ms: Date.now() - started };
+    }
+
+    const reqPayload = JSON.stringify([true, null, null, lx]);
+    const body = new URLSearchParams({
+      "f.req": JSON.stringify([[["qu7pO", reqPayload, null, "generic"]]]),
+      at: snlm,
+    });
+    const srcPath = new URL(navRes.url).pathname;
+    const rpcUrl = `https://accounts.google.com/_/OAuthUi/data/batchexecute?rpcids=qu7pO&source-path=${encodeURIComponent(srcPath)}&f.sid=${encodeURIComponent(fsid)}&bl=${encodeURIComponent(bl)}&hl=zh-CN&rt=c`;
+    const rpcRes = await jarRequest(jar, rpcUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+        "x-same-domain": "1",
+        origin: "https://accounts.google.com",
+        referer: navRes.url,
+      },
+      body: body.toString(),
+      proxyUrl,
+      maxHops: 2,
+      timeoutMs: 18000,
+    });
+    if (rpcRes.status !== 200) {
+      return { ok: false, fallbackToBrowser: true, reason: `qu7pO_http_${rpcRes.status}`, ms: Date.now() - started };
+    }
+    callbackUrl = extractOAuthCallbackFromBatchResponse(rpcRes.text, port);
+    if (!callbackUrl) {
+      return { ok: false, fallbackToBrowser: true, reason: "qu7pO_no_callback", ms: Date.now() - started };
+    }
+  } else {
+    // 落入了登录页 / 2FA / 第三方授权页 / 风控页 → 回落真实浏览器
+    let landedPath = "";
+    try { landedPath = new URL(navRes.url).pathname; } catch { /* ignore */ }
+    return { ok: false, fallbackToBrowser: true, reason: `needs_browser:${landedPath || navRes.status}`, ms: Date.now() - started };
+  }
+
+  let parsedCb;
+  try {
+    parsedCb = oauthMod.parseCallbackUrl(callbackUrl, state);
+  } catch (err) {
+    return { ok: false, fallbackToBrowser: true, reason: String(err?.message || err), ms: Date.now() - started };
+  }
+
+  // 用 code 换取 refresh_token（优先走传入的代理 fetch，否则用 rawHttpRequest 走同一代理）
+  const doExchangeFetch = exchangeFetchImpl || (async (u, opts) => {
+    const r = await rawHttpRequest({
+      url: u,
+      method: opts?.method || "POST",
+      headers: opts?.headers || {},
+      body: opts?.body || null,
+      proxyUrl,
+      timeoutMs: 25000,
+    });
+    return {
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      text: async () => r.text,
+    };
+  });
+
+  const token = await oauthMod.exchangeAuthCode({
+    code: parsedCb.code,
+    codeVerifier: pkce.verifier,
+    redirectUri,
+    clientId: cid,
+    clientSecret: csec,
+  }, doExchangeFetch);
+
+  return {
+    ok: true,
+    fallbackToBrowser: false,
+    mode: "http",
+    token,
+    clientId: cid,
+    clientSecret: csec,
+    ms: Date.now() - started,
+  };
+}
+
+module.exports = {
+  teardownDpapiWorker,
+  loadGoogleCookiesFromProfile,
+  createCookieJar,
+  parseElectronProxyResolution,
+  rawHttpRequest,
+  jarRequest,
+  parseFamilyDetailsHtml,
+  extractOAuthCallbackFromBatchResponse,
+  probeAccountProfileHttp,
+  probeFlowAndColabHttp,
+  probeMotherStatusHttp,
+  extractOAuthTokenHttp,
+};

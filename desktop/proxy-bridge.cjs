@@ -170,6 +170,19 @@ async function openHttpConnectTunnel(upstream, targetHost, targetPort) {
   return { socket, rest: parsed.rest };
 }
 
+/**
+ * 通过任意上游 HTTP / SOCKS5 代理（含账密认证）建立直通 targetHost:targetPort 的裸 TCP 隧道。
+ * 供纯 HTTP 协议引擎（http-proto.cjs）直接叠加 TLS 使用，零外部依赖。
+ */
+async function openTunnel(rawProxyUrl, targetHost, targetPort) {
+  const upstream = parseUpstream(rawProxyUrl);
+  const isSocks = upstream.protocol === "socks5:" || upstream.protocol === "socks5h:";
+  if (isSocks) {
+    return openSocks5Tunnel(upstream, targetHost, targetPort);
+  }
+  return openHttpConnectTunnel(upstream, targetHost, targetPort);
+}
+
 function createProxyBridgeManager() {
   /** @type {Map<string, {server: http.Server, port: number, localUrl: string}>} */
   const bridges = new Map();
@@ -490,4 +503,5 @@ module.exports = {
   createProxyBridgeManager,
   detectLocalProxies,
   parseUpstream,
+  openTunnel,
 };

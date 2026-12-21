@@ -1827,106 +1827,129 @@ async function runBatchProbe() {
   fb.classList.remove("rt-error");
 
   let profileOk = 0;
+  let httpFastCount = 0;
   let familyMatchedTotal = 0;
   let skipped = 0;
   let failed = 0;
+  let completedCount = 0;
+  const startedAt = Date.now();
   const alreadyMappedFamilyIds = new Set();
+  // v0.14.0：纯资料探测走 Cookie→HTTP 极速并发（8 并发，主进程对浏览器回落自动限 2 并发）；含家庭组同步时 4 并发
+  const probeConcurrency = incFamily ? Math.min(4, targets.length) : Math.min(8, targets.length);
+  let cursor = 0;
 
   try {
-    for (let i = 0; i < targets.length; i++) {
-      if (batchProbeAbort) {
-        appendBatchProbeLog("⏹ 已按你的要求中止剩余探测任务。", "warn");
-        break;
-      }
-      const acc = targets[i];
-      const pct = Math.round(((i) / targets.length) * 100);
-      progFill.style.width = `${pct}%`;
-      progNum.textContent = `${i + 1} / ${targets.length}`;
-      progLbl.textContent = `正在探测：${acc.email}`;
-      fb.textContent = `正在处理 (${i + 1}/${targets.length})：${acc.email}…`;
-      bgTaskManager.update("batch_probe", { current: i, total: targets.length, text: `${i + 1}/${targets.length} · ${acc.email}` });
+    const worker = async () => {
+      while (!batchProbeAbort) {
+        const i = cursor++;
+        if (i >= targets.length) break;
+        const acc = targets[i];
 
-      if (state.running.has(acc.id)) {
-        skipped += 1;
-        appendBatchProbeLog(`[${i + 1}/${targets.length}] ${acc.email} · 跳过（独立窗口运行中）`, "warn");
-        continue;
-      }
-
-      const summaryParts = [];
-      let hadError = false;
-
-      if (incProfile) {
-        const res = await probeProfileInfo(acc, true);
-        if (res && res.signedIn) {
-          profileOk += 1;
-          const regionText = res.country || res.region;
-          if (regionText) summaryParts.push(`地区 ${regionText}`);
-          if (res.paymentProfileStatus === "has_profile") summaryParts.push("已有付款资料");
-          else if (res.paymentProfileStatus === "no_profile") summaryParts.push("无付款资料");
-          else if (res.paymentProbeReason === "reauth_ambiguous" || res.paymentProbeReason === "reauth_unverified") summaryParts.push("付款资料需重验");
-          else summaryParts.push("付款资料未确认");
-          if (res.ageStatus === "needs_birthday") summaryParts.push("缺生日");
-          if (summaryParts.length === 0) summaryParts.push("资料已同步");
-        } else if (res && !res.error && !res.signedIn) {
+        if (state.running.has(acc.id)) {
           skipped += 1;
-          summaryParts.push("未登录 Google");
-        } else {
-          hadError = true;
-          failed += 1;
-          summaryParts.push("资料失败：" + String(res?.error || "未知错误"));
+          completedCount += 1;
+          appendBatchProbeLog(`[${completedCount}/${targets.length}] ${acc.email} · 跳过（独立窗口运行中）`, "warn");
+          continue;
         }
-      }
 
-      if (incFamily && !batchProbeAbort) {
-        if (alreadyMappedFamilyIds.has(acc.id)) {
-          summaryParts.push("家庭组已由同组账号同步");
-        } else {
+        const summaryParts = [];
+        let hadError = false;
+        let usedHttp = false;
+
+        if (incProfile) {
+          let res = null;
           try {
-            progLbl.textContent = `正在探测家庭组：${acc.email}`;
-            const famRes = await invoke("probe_family_group", { accountId: acc.id });
-            if (famRes?.hasFamilyGroup && Array.isArray(famRes.members) && famRes.members.length > 0) {
-              const matched = famRes.members.filter((m) => m.matchedAccountId);
-              if (matched.length > 0) {
-                const assignments = matched.map((m) => ({
-                  accountId: m.matchedAccountId,
-                  role: m.role === "manager" ? "manager" : "member",
-                  slot: m.suggestedSlot >= 1 && m.suggestedSlot <= 6 ? m.suggestedSlot : 0,
-                }));
-                await invoke("apply_family_group", {
-                  familyGroupId: famRes.familyGroupId,
-                  familyGroupName: famRes.suggestedGroupName || famRes.familyGroupId,
-                  assignments,
-                });
-                for (const m of matched) alreadyMappedFamilyIds.add(m.matchedAccountId);
-                familyMatchedTotal += matched.length;
-                summaryParts.push(`家庭组「${famRes.suggestedGroupName || famRes.familyGroupId}」同步 ${matched.length} 人`);
-              } else {
-                summaryParts.push(`有家庭组（${famRes.members.length}人，无工作台匹配）`);
-              }
-            } else {
-              summaryParts.push("未入家庭组");
-            }
-          } catch (famErr) {
+            res = await invoke("probe_profile_info", { accountId: acc.id });
+          } catch (err) {
+            res = { signedIn: false, error: String(err?.message || err) };
+          }
+          if (res && res.signedIn) {
+            profileOk += 1;
+            if (res.mode === "http") { usedHttp = true; httpFastCount += 1; }
+            const regionText = res.country || res.region;
+            if (regionText) summaryParts.push(`地区 ${regionText}`);
+            if (res.paymentProfileStatus === "has_profile") summaryParts.push(`已有付款资料${res.paymentCountry ? "(" + res.paymentCountry + ")" : ""}`);
+            else if (res.paymentProfileStatus === "no_profile") summaryParts.push("无付款资料");
+            else if (res.paymentProbeReason === "reauth_ambiguous" || res.paymentProbeReason === "reauth_unverified") summaryParts.push("付款资料需重验");
+            else summaryParts.push("付款资料未确认");
+            if (res.ageStatus === "needs_birthday") summaryParts.push("缺生日");
+            if (summaryParts.length === 0) summaryParts.push("资料已同步");
+          } else if (res && !res.error && !res.signedIn) {
+            skipped += 1;
+            summaryParts.push("未登录 Google");
+          } else {
             hadError = true;
-            summaryParts.push("家庭组失败：" + String(famErr.message || famErr));
+            failed += 1;
+            summaryParts.push("资料失败：" + String(res?.error || "未知错误"));
           }
         }
-      }
 
-      appendBatchProbeLog(
-        `[${i + 1}/${targets.length}] ${acc.email} · ${summaryParts.join(" / ")}`,
-        hadError ? "error" : "ok",
-      );
+        if (incFamily && !batchProbeAbort) {
+          if (alreadyMappedFamilyIds.has(acc.id)) {
+            summaryParts.push("家庭组已由同组账号同步");
+          } else {
+            try {
+              const famRes = await invoke("probe_family_group", { accountId: acc.id });
+              if (famRes?.hasFamilyGroup && Array.isArray(famRes.members) && famRes.members.length > 0) {
+                const matched = famRes.members.filter((m) => m.matchedAccountId);
+                if (matched.length > 0) {
+                  const assignments = matched.map((m) => ({
+                    accountId: m.matchedAccountId,
+                    role: m.role === "manager" ? "manager" : "member",
+                    slot: m.suggestedSlot >= 1 && m.suggestedSlot <= 6 ? m.suggestedSlot : 0,
+                  }));
+                  await invoke("apply_family_group", {
+                    familyGroupId: famRes.familyGroupId,
+                    familyGroupName: famRes.suggestedGroupName || famRes.familyGroupId,
+                    assignments,
+                  });
+                  for (const m of matched) alreadyMappedFamilyIds.add(m.matchedAccountId);
+                  familyMatchedTotal += matched.length;
+                  summaryParts.push(`家庭组「${famRes.suggestedGroupName || famRes.familyGroupId}」同步 ${matched.length} 人`);
+                } else {
+                  summaryParts.push(`有家庭组（${famRes.members.length}人，无工作台匹配）`);
+                }
+              } else {
+                summaryParts.push("未入家庭组");
+              }
+            } catch (famErr) {
+              hadError = true;
+              summaryParts.push("家庭组失败：" + String(famErr.message || famErr));
+            }
+          }
+        }
+
+        completedCount += 1;
+        const pct = Math.round((completedCount / targets.length) * 100);
+        const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        const speed = (completedCount / elapsedSec).toFixed(1);
+        progFill.style.width = `${pct}%`;
+        progNum.textContent = `${completedCount} / ${targets.length}`;
+        progLbl.textContent = `已完成：${acc.email} · ${speed} 号/秒`;
+        fb.textContent = `⚡ ${probeConcurrency} 并发 (${completedCount}/${targets.length} · ${speed} 号/秒 · 协议极速 ${httpFastCount})`;
+        bgTaskManager.update("batch_probe", { current: completedCount, total: targets.length, text: `${completedCount}/${targets.length} (${speed}/s) · ${acc.email}` });
+
+        appendBatchProbeLog(
+          `[${completedCount}/${targets.length}] ${usedHttp ? "⚡ " : ""}${acc.email} · ${summaryParts.join(" / ")}`,
+          hadError ? "error" : "ok",
+        );
+      }
+    };
+
+    await Promise.all(Array.from({ length: probeConcurrency }, () => worker()));
+    if (batchProbeAbort) {
+      appendBatchProbeLog("⏹ 已按你的要求中止剩余探测任务。", "warn");
     }
 
     progFill.style.width = "100%";
     await loadWorkspace();
+    const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
     const doneParts = [];
-    if (incProfile) doneParts.push(`资料成功 ${profileOk}`);
+    if (incProfile) doneParts.push(`资料成功 ${profileOk}${httpFastCount ? `（⚡协议极速 ${httpFastCount}）` : ""}`);
     if (incFamily) doneParts.push(`家庭组同步 ${familyMatchedTotal} 人`);
     if (skipped) doneParts.push(`跳过 ${skipped}`);
     if (failed) doneParts.push(`失败 ${failed}`);
-    const summaryText = `${batchProbeAbort ? "批量探测已停止" : "批量探测完成"}：${doneParts.join(" · ")}。`;
+    const summaryText = `${batchProbeAbort ? "批量探测已停止" : "批量探测完成"}（耗时 ${totalSec}s）：${doneParts.join(" · ")}。`;
     progLbl.textContent = summaryText;
     fb.textContent = summaryText;
     bgTaskManager.finish("batch_probe", { summary: summaryText, isError: failed > 0 && profileOk === 0 });
@@ -2905,7 +2928,8 @@ async function loadWorkspaceCore() {
   state.proxyUsedHosts = data.proxyUsedHosts || {};
   state.fivesim = data.fivesim || null;
   state.oauthClient = data.oauthClient || null;
-  state.appVersion = data.appVersion || "0.13.0";
+  state.oauthLocalAvailability = data.oauthLocalAvailability || null;
+  state.appVersion = data.appVersion || "0.14.0";
   const verPill = byId("app-ver-pill");
   if (verPill) verPill.textContent = "v" + state.appVersion;
   state.dpapiAvailable = Boolean(data.dpapiAvailable);
@@ -4225,7 +4249,45 @@ function renderOAuthClientSettingsUi(info) {
   }
   if (visBtn) visBtn.textContent = "显示";
   if (clearBtn) clearBtn.hidden = !data.hasUiConfig;
+  const copyShareBtn = byId("copy-oauth-share-btn");
+  if (copyShareBtn) copyShareBtn.disabled = !data.configured;
+  const avail = state.oauthLocalAvailability || {};
+  const badgeText = avail.hasAntigravity
+    ? `✓ 已检测到本机 ${avail.antigravityLabel || "Antigravity"}`
+    : (avail.available ? "✓ 检测到本机配套配置" : "未检测到本机 Antigravity（可粘贴口令或选目录）");
+  for (const id of ["set-oauth-local-badge", "ow-local-badge"]) {
+    const el = byId(id);
+    if (el) {
+      el.textContent = badgeText;
+      el.classList.toggle("is-ready", Boolean(avail.available));
+    }
+  }
 }
+
+let oauthWizardPendingRetry = null;
+
+function openOAuthWizard(onConfigured = null) {
+  oauthWizardPendingRetry = typeof onConfigured === "function" ? onConfigured : null;
+  renderOAuthClientSettingsUi(state.oauthClient);
+  const fb = byId("ow-feedback");
+  if (fb) { fb.hidden = true; fb.textContent = ""; }
+  const inp = byId("ow-paste-input");
+  if (inp) inp.value = "";
+  const dlg = byId("oauth-wizard-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+async function ensureOAuthClientReady(onConfigured = null) {
+  if (state.oauthClient?.configured) return true;
+  try {
+    const latest = await invoke("oauth_client_get");
+    state.oauthClient = latest;
+    if (latest?.configured) return true;
+  } catch { /* ignore */ }
+  openOAuthWizard(onConfigured);
+  return false;
+}
+window.ensureOAuthClientReady = ensureOAuthClientReady;
 
 function openSettingsDialog() {
   const cfg = state.settings || {};
@@ -6558,6 +6620,8 @@ function applyAutoOAuthModeUI(mode, preferredScope = "") {
   if (scopeLabel) scopeLabel.textContent = isLoginOnly ? "登录目标范围" : "授权目标范围";
   const autoCheckWrap = byId("ao-auto-check-wrap");
   if (autoCheckWrap) autoCheckWrap.hidden = isLoginOnly;
+  const fastHttpWrap = byId("ao-fast-http-wrap");
+  if (fastHttpWrap) fastHttpWrap.hidden = isLoginOnly;
   const okLabel = byId("ao-stat-ok-label");
   if (okLabel) okLabel.textContent = isLoginOnly ? "登录成功" : "授权成功";
   const startBtn = byId("ao-start");
@@ -6768,10 +6832,15 @@ byId("ao-start").addEventListener("click", async () => {
     );
     return;
   }
-  const concurrency = Number(byId("ao-concurrency").value) || 1;
-  const delayMs = Number(byId("ao-delay").value) || 4000;
+  const concurrency = Number(byId("ao-concurrency").value) || 2;
+  const delayMs = Number(byId("ao-delay").value) || 3000;
   const visibleWindow = byId("ao-window-mode").value === "visible";
   const autoCheckAfterAuth = !isLoginOnly && Boolean(byId("ao-auto-check").checked);
+  const fastHttpForSignedIn = !isLoginOnly && (byId("ao-fast-http") ? byId("ao-fast-http").checked : true);
+  if (!isLoginOnly) {
+    const ready = await ensureOAuthClientReady(() => byId("ao-start")?.click());
+    if (!ready) return;
+  }
 
   byId("ao-log").replaceChildren();
   byId("ao-log").hidden = false;
@@ -6790,7 +6859,7 @@ byId("ao-start").addEventListener("click", async () => {
     onStop: () => { invoke("auto_oauth_cancel").catch(() => {}); },
   });
   bgTaskManager.update("auto_oauth", { current: 0, total: targets.length, text: `准备开始 (0/${targets.length})…` });
-  syncAutoOAuthProgressUI(`已启动${isLoginOnly ? "后台登录" : "后台授权"}（共 ${targets.length} 个 · 并发 ${concurrency}）…`);
+  syncAutoOAuthProgressUI(`已启动${isLoginOnly ? "后台登录" : "后台授权"}（共 ${targets.length} 个 · 并发 ${concurrency}${!isLoginOnly && fastHttpForSignedIn ? " · ⚡纯HTTP优先" : ""}）…`);
 
   try {
     const summary = await invoke("auto_oauth_start", {
@@ -6800,6 +6869,7 @@ byId("ao-start").addEventListener("click", async () => {
       delayMs,
       visibleWindow,
       autoCheckAfterAuth,
+      fastHttpForSignedIn,
       livePing: true,
     });
     autoOAuthState.running = false;
@@ -9015,6 +9085,154 @@ byId("quick-lang-toggle")?.addEventListener("click", async () => {
     await invoke("settings_save", { uiLanguage: nextLang });
   } catch { /* ignore */ }
 });
+
+// OAuth 一键本机识别、口令复制/粘贴与傻瓜向导
+async function runOAuthLocalAutoDetect({ pickDir = false, feedbackEl = null, buttonEl = null, closeWizardOnOk = false } = {}) {
+  const fb = feedbackEl || byId("set-oauth-test-result");
+  if (buttonEl) buttonEl.disabled = true;
+  if (fb) {
+    fb.hidden = false;
+    fb.className = "cell-secondary";
+    fb.textContent = "正在扫描本机 Antigravity 并向 Google 在线核验凭据（约 1 秒）…";
+  }
+  try {
+    const res = await invoke("oauth_client_detect_local", { pickDir, autoSave: true });
+    if (res?.canceled) {
+      if (fb) fb.hidden = true;
+      return false;
+    }
+    if (res?.availability) state.oauthLocalAvailability = res.availability;
+    if (res?.ok) {
+      state.oauthClient = res.summary || state.oauthClient;
+      renderOAuthClientSettingsUi(state.oauthClient);
+      if (fb) {
+        fb.className = "cell-secondary is-ok";
+        fb.textContent = res.message || "✓ 已自动识别并加密保存 OAuth 客户端凭据！";
+      }
+      message(res.message || "✓ OAuth 客户端已 1 秒自动配好！");
+      if (closeWizardOnOk) {
+        const retry = oauthWizardPendingRetry;
+        oauthWizardPendingRetry = null;
+        byId("oauth-wizard-dialog")?.close();
+        if (typeof retry === "function") setTimeout(() => retry(), 80);
+      }
+      return true;
+    }
+    if (fb) {
+      fb.className = "cell-secondary is-err";
+      fb.textContent = "✕ " + (res?.message || "未找到可用的本机 OAuth 客户端");
+    }
+    return false;
+  } catch (err) {
+    if (fb) {
+      fb.className = "cell-secondary is-err";
+      fb.textContent = "✕ 自动识别失败：" + String(err.message || err);
+    }
+    return false;
+  } finally {
+    if (buttonEl) buttonEl.disabled = false;
+  }
+}
+
+async function applyOAuthQuickPaste(rawText, { feedbackEl = null, clearInputEl = null, closeWizardOnOk = false } = {}) {
+  const fb = feedbackEl || byId("set-oauth-test-result");
+  const text = String(rawText || "").trim();
+  if (!text) {
+    if (fb) { fb.hidden = false; fb.className = "cell-secondary is-err"; fb.textContent = "请先粘贴 cdeck-oauth:// 配置口令、JSON 或 client_id/secret。"; }
+    return false;
+  }
+  try {
+    const res = await invoke("oauth_client_import_json", { text, autoSave: true });
+    state.oauthClient = res.summary || state.oauthClient;
+    renderOAuthClientSettingsUi(state.oauthClient);
+    if (clearInputEl) clearInputEl.value = "";
+    if (fb) {
+      fb.hidden = false;
+      fb.className = "cell-secondary is-ok";
+      fb.textContent = `✓ 已识别并加密保存（来源：${res.parsed?.sourceType === "share_token" ? "配置口令" : (res.parsed?.sourceType || "粘贴文本")}）`;
+    }
+    message("✓ OAuth 配置已保存！");
+    if (closeWizardOnOk) {
+      const retry = oauthWizardPendingRetry;
+      oauthWizardPendingRetry = null;
+      byId("oauth-wizard-dialog")?.close();
+      if (typeof retry === "function") setTimeout(() => retry(), 80);
+    }
+    return true;
+  } catch (err) {
+    if (fb) {
+      fb.hidden = false;
+      fb.className = "cell-secondary is-err";
+      fb.textContent = "✕ " + String(err.message || err);
+    }
+    return false;
+  }
+}
+
+byId("detect-oauth-local-btn")?.addEventListener("click", () => {
+  runOAuthLocalAutoDetect({ pickDir: false, feedbackEl: byId("set-oauth-test-result"), buttonEl: byId("detect-oauth-local-btn") });
+});
+byId("detect-oauth-pick-btn")?.addEventListener("click", () => {
+  runOAuthLocalAutoDetect({ pickDir: true, feedbackEl: byId("set-oauth-test-result"), buttonEl: byId("detect-oauth-pick-btn") });
+});
+byId("apply-oauth-quick-paste-btn")?.addEventListener("click", () => {
+  const inp = byId("set-oauth-quick-paste");
+  applyOAuthQuickPaste(inp?.value || "", { feedbackEl: byId("set-oauth-test-result"), clearInputEl: inp });
+});
+byId("copy-oauth-share-btn")?.addEventListener("click", async () => {
+  const testEl = byId("set-oauth-test-result");
+  try {
+    const res = await invoke("oauth_client_export_share_token");
+    await navigator.clipboard.writeText(res.token);
+    if (testEl) {
+      testEl.hidden = false;
+      testEl.className = "cell-secondary is-ok";
+      testEl.textContent = "✓ 已复制一行配置口令（cdeck-oauth://...），发给群友粘贴即可 1 秒配好（含你的 OAuth 客户端信息，请仅在内部分享）。";
+    }
+    message("✓ 已复制 OAuth 配置口令到剪贴板。");
+  } catch (err) {
+    if (testEl) {
+      testEl.hidden = false;
+      testEl.className = "cell-secondary is-err";
+      testEl.textContent = "✕ " + String(err.message || err);
+    }
+  }
+});
+
+// 傻瓜向导弹窗按钮绑定
+byId("ow-detect-btn")?.addEventListener("click", () => {
+  runOAuthLocalAutoDetect({ pickDir: false, feedbackEl: byId("ow-feedback"), buttonEl: byId("ow-detect-btn"), closeWizardOnOk: true });
+});
+byId("ow-pick-dir-btn")?.addEventListener("click", () => {
+  runOAuthLocalAutoDetect({ pickDir: true, feedbackEl: byId("ow-feedback"), buttonEl: byId("ow-pick-dir-btn"), closeWizardOnOk: true });
+});
+byId("ow-paste-apply-btn")?.addEventListener("click", () => {
+  const inp = byId("ow-paste-input");
+  applyOAuthQuickPaste(inp?.value || "", { feedbackEl: byId("ow-feedback"), clearInputEl: inp, closeWizardOnOk: true });
+});
+byId("ow-import-file-btn")?.addEventListener("click", async () => {
+  const fb = byId("ow-feedback");
+  try {
+    const res = await invoke("oauth_client_import_json", { autoSave: true });
+    if (res?.canceled) return;
+    state.oauthClient = res.summary || state.oauthClient;
+    renderOAuthClientSettingsUi(state.oauthClient);
+    message("✓ OAuth 客户端 JSON 导入成功。");
+    const retry = oauthWizardPendingRetry;
+    oauthWizardPendingRetry = null;
+    byId("oauth-wizard-dialog")?.close();
+    if (typeof retry === "function") setTimeout(() => retry(), 80);
+  } catch (err) {
+    if (fb) { fb.hidden = false; fb.className = "cell-secondary is-err"; fb.textContent = "✕ " + String(err.message || err); }
+  }
+});
+byId("ow-open-settings")?.addEventListener("click", () => {
+  oauthWizardPendingRetry = null;
+  byId("oauth-wizard-dialog")?.close();
+  openSettingsDialog();
+});
+byId("ow-close")?.addEventListener("click", () => { oauthWizardPendingRetry = null; byId("oauth-wizard-dialog")?.close(); });
+byId("ow-cancel")?.addEventListener("click", () => { oauthWizardPendingRetry = null; byId("oauth-wizard-dialog")?.close(); });
 
 // OAuth JSON 导入与连通测试
 byId("import-oauth-json-btn")?.addEventListener("click", async () => {

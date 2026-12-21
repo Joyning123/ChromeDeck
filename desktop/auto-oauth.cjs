@@ -1117,6 +1117,56 @@ async function clickOptionInPage(pageClient, optionIndex, hint = {}) {
 
 // ---------------------------------------------------------------- Queue Controller
 
+const BLOCKED_AUTH_RESOURCE_URLS = [
+  "*.png",
+  "*.jpg",
+  "*.jpeg",
+  "*.gif",
+  "*.webp",
+  "*.ico",
+  "*.woff",
+  "*.woff2",
+  "*.ttf",
+  "*.otf",
+  "*.mp4",
+  "*.webm",
+  "*.mp3",
+  "*://www.google-analytics.com/*",
+  "*://analytics.google.com/*",
+  "*://*.doubleclick.net/*",
+  "*://play.google.com/log*",
+];
+
+async function enableAuthResourceBlocking(cdpClient) {
+  try {
+    await cdpClient.send("Network.enable", {}, 3000);
+    await cdpClient.send("Network.setBlockedURLs", { urls: BLOCKED_AUTH_RESOURCE_URLS }, 3000);
+  } catch { /* non-fatal */ }
+}
+
+/**
+ * 事件驱动等待页面跳转或授权回调到达，替代旧版固定 1200–1600ms 死等。
+ * 一旦 URL 变更或收到回调立即结束等待，平均每步省去 600–1200ms。
+ */
+async function waitAfterPageAction(cdpClient, prevUrl, maxMs, shouldStop) {
+  const deadline = Date.now() + maxMs;
+  await sleep(180);
+  while (Date.now() < deadline) {
+    if (typeof shouldStop === "function" && shouldStop()) return;
+    try {
+      const curUrl = await evalInPage(cdpClient, "location.href");
+      if (curUrl && prevUrl && curUrl !== prevUrl) {
+        return;
+      }
+    } catch {
+      // 导航切换瞬间 eval 抛错恰说明已开始跳转
+      await sleep(160);
+      return;
+    }
+    await sleep(160);
+  }
+}
+
 function createAutoOAuthController({
   browser,
   oauthMod,
@@ -1127,6 +1177,7 @@ function createAutoOAuthController({
   prepareProxyBridgeForAccount,
   transportForAccount,
   saveAuthorizedToken,
+  tryFastHttpOAuth,
   onLoginSuccess,
   postAuthorizeCheck,
   onProgress,
@@ -1178,26 +1229,7 @@ function createAutoOAuthController({
     }
     const email = account.email || "";
     const creds = getCredentialsForAccount(accountId);
-    if (!creds?.password) {
-      return {
-        accountId,
-        email,
-        status: "failed",
-        code: "missing_password",
-        reason: isLoginOnly ? "未保存登录密码，无法自动登录浏览器" : "未保存登录密码，无法自动授权",
-      };
-    }
-
     const profileDir = getProfileDirForAccount(account);
-    if (browser.isProfileRunning(profileDir)) {
-      return {
-        accountId,
-        email,
-        status: "manual_required",
-        code: "profile_running",
-        reason: "该账号浏览器窗口正在运行，已跳过避免冲突",
-      };
-    }
 
     const stepEmit = (stepText) => {
       emit({
@@ -1209,6 +1241,59 @@ function createAutoOAuthController({
         step: stepText,
       });
     };
+
+    // v0.14.0 极速通道：对已在浏览器登录过的账号优先尝试 Cookie→HTTP 纯协议提 RT（~3s，零开浏览器）
+    if (!isLoginOnly && opts.fastHttpForSignedIn !== false && typeof tryFastHttpOAuth === "function" && !browser.isProfileRunning(profileDir)) {
+      try {
+        stepEmit("⚡ 尝试已登录 Cookie 纯 HTTP 极速提 RT…");
+        const fastRes = await tryFastHttpOAuth(account, profileDir, opts);
+        if (fastRes && fastRes.ok && fastRes.token) {
+          stepEmit("⚡ 纯 HTTP 拿码成功，正在加密写入 RT…");
+          const savedInfo = await saveAuthorizedToken(account, fastRes.sessionObj, fastRes.token, fastRes.doFetch);
+          let checkNote = "";
+          if (opts.autoCheckAfterAuth && typeof postAuthorizeCheck === "function" && !runCtx.cancelled) {
+            stepEmit("正在实测反重力资格与额度…");
+            try {
+              const chk = await postAuthorizeCheck(accountId, { livePing: opts.livePing !== false });
+              checkNote = chk?.summary || "";
+            } catch (err) {
+              checkNote = "（测活跳过：" + String(err?.message || err).slice(0, 60) + "）";
+            }
+          }
+          return {
+            accountId,
+            email,
+            status: "success",
+            code: "ok_http",
+            fastHttp: true,
+            reason: `⚡ 纯 HTTP 极速授权成功（${Math.max(1, Math.round((fastRes.ms || 0) / 100) / 10)}s），RT 已入库${savedInfo?.mismatch ? "（注意：授权邮箱与记录不一致）" : ""}${checkNote ? " · " + checkNote : ""}`,
+          };
+        }
+        if (fastRes && fastRes.reason && fastRes.reason !== "profile_missing" && fastRes.reason !== "cookies_db_missing" && fastRes.reason !== "not_logged_in") {
+          stepEmit("登录态需补登或确认，切换独立浏览器继续…");
+        }
+      } catch { /* 非致命，优雅回落真实浏览器 */ }
+    }
+
+    if (!creds?.password) {
+      return {
+        accountId,
+        email,
+        status: "failed",
+        code: "missing_password",
+        reason: isLoginOnly ? "未保存登录密码，无法自动登录浏览器" : "未保存登录密码且无有效浏览器登录态，无法自动授权",
+      };
+    }
+
+    if (browser.isProfileRunning(profileDir)) {
+      return {
+        accountId,
+        email,
+        status: "manual_required",
+        code: "profile_running",
+        reason: "该账号浏览器窗口正在运行，已跳过避免冲突",
+      };
+    }
 
     let sessionObj = null;
     let cdpPort = 0;
@@ -1264,6 +1349,9 @@ function createAutoOAuthController({
       const pageTarget = await waitForPageTarget(cdpPort, 22000, () => runCtx.cancelled);
       pageClient = await createCdpClient(pageTarget.webSocketDebuggerUrl, 12000);
       try { await pageClient.send("Emulation.setFocusEmulationEnabled", { enabled: true }, 3000); } catch { /* ignore */ }
+      if (!opts.visibleWindow) {
+        await enableAuthResourceBlocking(pageClient);
+      }
 
       const stepCounts = {};
       const stepRetries = {};
@@ -1309,7 +1397,7 @@ function createAutoOAuthController({
         }
 
         if (!snap || !snap.url || snap.url === "about:blank") {
-          await sleep(450);
+          await sleep(180);
           continue;
         }
 
@@ -1321,17 +1409,16 @@ function createAutoOAuthController({
           lastUrl = snap.url;
           sameUrlSince = Date.now();
           lastAction = null;
-          // Google SPA 步骤切换（如 identifier -> challenge/pwd -> challenge/totp）存在约 400-600ms 滑动动画，
-          // 必须等动画落地后再采 DOM 与点击，避免点偏或填进刚卸载的旧步骤框
+          // Google SPA 步骤切换存在约 250-400ms 滑动动画，短暂停顿后即采 DOM
           if (prevPath && curPath && prevPath !== curPath) {
-            await sleep(750);
+            await sleep(320);
             continue;
           }
         }
 
-        // 页面尚未完成首次水合时稍等（最多等 4 秒避免某个慢资源永久卡死）
-        if (snap.readyState !== "complete" && Date.now() - sameUrlSince < 4000) {
-          await sleep(400);
+        // 页面尚未完成首次水合时稍等（最多等 3.2 秒避免慢资源卡死）
+        if (snap.readyState !== "complete" && Date.now() - sameUrlSince < 3200) {
+          await sleep(220);
           continue;
         }
 
@@ -1391,14 +1478,15 @@ function createAutoOAuthController({
             reason: decision.reason || "自动登录失败",
           };
         }
+        const shouldStopWait = () => Boolean(runCtx.cancelled || callbackToken || callbackError);
         if (decision.action === "fill_input") {
           const ok = await fillAndSubmitInPage(pageClient, decision.inputIndex, decision.value, decision.buttonIndex, decision.step);
           if (ok) {
             stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
             lastAction = { step: decision.step, url: snap.url, at: Date.now() };
-            await sleep(1600);
+            await waitAfterPageAction(pageClient, snap.url, 1400, shouldStopWait);
           } else {
-            await sleep(500);
+            await sleep(280);
           }
           continue;
         }
@@ -1413,9 +1501,9 @@ function createAutoOAuthController({
           if (ok) {
             stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
             lastAction = { step: decision.step, url: snap.url, at: Date.now() };
-            await sleep(1600);
+            await waitAfterPageAction(pageClient, snap.url, 1400, shouldStopWait);
           } else {
-            await sleep(500);
+            await sleep(280);
           }
           continue;
         }
@@ -1423,7 +1511,7 @@ function createAutoOAuthController({
           stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
           lastAction = { step: decision.step, url: snap.url, at: Date.now() };
           await clickButtonInPage(pageClient, decision.buttonIndex, decision.checkUncheckedBoxes);
-          await sleep(1600);
+          await waitAfterPageAction(pageClient, snap.url, 1500, shouldStopWait);
           continue;
         }
         if (decision.action === "click_button") {
@@ -1434,14 +1522,14 @@ function createAutoOAuthController({
             step: decision.step,
             alsoDomClick: nextCount >= 2,
           });
-          await sleep(1200);
+          await waitAfterPageAction(pageClient, snap.url, 1000, shouldStopWait);
           continue;
         }
         if (decision.action === "click_chooser") {
           stepCounts[decision.step] = (stepCounts[decision.step] || 0) + 1;
           lastAction = { step: decision.step, url: snap.url, at: Date.now() };
           await clickChooserEmailInPage(pageClient, decision.email);
-          await sleep(1200);
+          await waitAfterPageAction(pageClient, snap.url, 1000, shouldStopWait);
           continue;
         }
         if (decision.action === "click_option") {
@@ -1454,11 +1542,11 @@ function createAutoOAuthController({
             text: decision.optionText || "",
             alsoDomClick: nextCount >= 2,
           });
-          await sleep(1200);
+          await waitAfterPageAction(pageClient, snap.url, 1000, shouldStopWait);
           continue;
         }
 
-        await sleep(750);
+        await sleep(300);
       }
 
       if (isLoginOnly) {
@@ -1476,7 +1564,7 @@ function createAutoOAuthController({
         }
 
         stepEmit("登录成功，正在保存 Cookie 登录态并关闭后台窗口…");
-        await sleep(900);
+        await sleep(450);
         if (pageClient) { try { pageClient.close(); } catch { /* ignore */ } pageClient = null; }
         if (launched) {
           await gracefulCloseBrowser(cdpPort, browser, profileDir);
@@ -1576,8 +1664,8 @@ function createAutoOAuthController({
       throw new Error(mode === "login_only" ? "没有需要自动登录的目标账号。" : "没有需要自动授权的目标账号。");
     }
 
-    const concurrency = Math.max(1, Math.min(3, Number(args.concurrency) || 1));
-    const delayMs = Math.max(500, Math.min(20000, Number(args.delayMs) || 3500));
+    const concurrency = Math.max(1, Math.min(6, Number(args.concurrency) || 2));
+    const delayMs = Math.max(200, Math.min(20000, Number(args.delayMs) || 3000));
     const runId = `${mode === "login_only" ? "al" : "ao"}_${Date.now().toString(36)}`;
 
     const runCtx = {
@@ -1613,7 +1701,7 @@ function createAutoOAuthController({
     let cursor = 0;
     const workerFn = async (workerIdx) => {
       if (workerIdx > 0) {
-        await sleep(workerIdx * 1200);
+        await sleep(workerIdx * 600);
       }
       while (!runCtx.cancelled) {
         const idx = cursor++;
@@ -1660,8 +1748,13 @@ function createAutoOAuthController({
         }
 
         if (!runCtx.cancelled && cursor < accountIds.length) {
-          const jitter = Math.floor(Math.random() * 1600);
-          await sleep(delayMs + jitter);
+          // 纯 HTTP 极速完成的条目无需走 4 秒浏览器冷却，仅做 250ms 轻节流
+          if (res.fastHttp) {
+            await sleep(Math.min(450, Math.max(150, Math.floor(delayMs / 8))));
+          } else {
+            const jitter = Math.floor(Math.random() * 1200);
+            await sleep(delayMs + jitter);
+          }
         }
       }
     };
